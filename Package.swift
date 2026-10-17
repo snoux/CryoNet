@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v12),
                 .iOS(.v13),
                 .tvOS(.v12),
-                .watchOS(.v4)],
+                .watchOS(.v9)],
     products: [
         .library(
             name: "CryoNet",
