@@ -258,45 +258,6 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
         )
     }
 
-    /// 向后兼容老接口的便捷初始化（已废弃）
-    @available(*, deprecated, message: "请改用 init(extractData:isSuccess:extractFailureReason:)")
-    public nonisolated convenience init(successCode: Int = 200, successDataKey: String = "data") {
-        self.init(
-            extractData: { json, originalData in
-                JSON.extractDataFromJSON(json[successDataKey], originalData: originalData)
-            },
-            isSuccess: { json in
-                json["code"].intValue == successCode
-            },
-            extractFailureReason: { json, _ in
-                json["msg"].string
-            }
-        )
-    }
-
-    /// 向后兼容老接口的便捷初始化（已废弃）
-    @available(*, deprecated, message: "请改用 init(extractData:isSuccess:extractFailureReason:)")
-    public nonisolated convenience init(
-        codeKey: String = "code",
-        messageKey: String = "msg",
-        dataKey: String = "data",
-        successCode: Int = 200,
-        extractData: ((JSON, Data) -> Result<Data, Error>)? = nil,
-        isSuccess: ((JSON) -> Bool)? = nil
-    ) {
-        self.init(
-            extractData: extractData ?? { json, originalData in
-                JSON.extractDataFromJSON(json[dataKey], originalData: originalData)
-            },
-            isSuccess: isSuccess ?? { json in
-                json[codeKey].intValue == successCode
-            },
-            extractFailureReason: { json, _ in
-                json[messageKey].string
-            }
-        )
-    }
-
     /// 请求拦截，自动注入 Bearer Token
     /// - Returns: 注入 token 后的新请求
     open func interceptRequest(_ urlRequest: URLRequest, tokenManager: TokenManagerProtocol) async -> URLRequest {
@@ -664,6 +625,7 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
     private let tokenManager: TokenManagerProtocol
     private let authenticationSession: AuthenticationSessionManaging?
     private let authenticationContext: RequestAuthenticationContext?
+    private let isRefreshRequest = TokenRefreshCoordinator.isRefreshing
 
     /// 初始化适配器
     /// - Parameters:
@@ -680,7 +642,7 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
         self.interceptor = interceptor
         self.tokenManager = tokenManager ?? DefaultTokenManager()
         self.authenticationSession = authenticationSession
-        self.authenticationContext = authenticationContext
+        self.authenticationContext = authenticationContext ?? (authenticationSession == nil ? nil : RequestAuthenticationContext())
     }
 
     /// 请求适配，自动注入 token
@@ -691,26 +653,30 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
                 let snapshot = await authenticationSession.snapshot()
                 authenticationContext.captureIfNeeded(snapshot.revision)
             }
-            if let modifiedRequest = await interceptor?.interceptRequest(urlRequest, tokenManager: tokenManager) {
-                completion(.success(modifiedRequest))
-            } else {
-                completion(.success(urlRequest))
-            }
-        }
-    }
-
-    /// 401 自动重试刷新 token
-    /// - Returns: RetryResult
-    func retry(_ request: Request, for session: Session, dueTo error: Error, completion: @escaping (RetryResult) -> Void) {
-        Task {
-            if let afError = error as? AFError, afError.responseCode == 401 {
-                let newToken = await tokenManager.refreshToken()
-                if newToken != nil {
-                    completion(.retry)
+            let adapted = await interceptor?.interceptRequest(urlRequest, tokenManager: tokenManager) ?? urlRequest
+            if let authenticationSession, let revision = authenticationContext?.revision {
+                let current = await authenticationSession.snapshot()
+                guard current.revision == revision, current.state != .loggingOut else {
+                    completion(.failure(URLError(.cancelled)))
                     return
                 }
             }
+            completion(.success(adapted))
+        }
+    }
+
+    /// 每个请求仅重试一次，且只重试 HTTP 401。
+    func retry(_ request: Request, for session: Session, dueTo error: Error, completion: @escaping (RetryResult) -> Void) {
+        guard !isRefreshRequest, request.retryCount == 0, !request.isCancelled,
+              (error as? AFError)?.responseCode == 401 else {
             completion(.doNotRetry)
+            return
+        }
+        Task {
+            let refreshed = await TokenRefreshCoordinator.shared.refresh(
+                tokenManager, authorization: request.request?.value(forHTTPHeaderField: "Authorization"),
+                session: authenticationSession, revision: authenticationContext?.revision)
+            completion(refreshed && !request.isCancelled ? .retry : .doNotRetry)
         }
     }
 }

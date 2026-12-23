@@ -1,6 +1,28 @@
 # Changelog
 
-## Unreleased
+## 2.0.0-beta.1（预发布）
+
+### 请求、传输与实时订阅
+
+- 新增 `SSEClient`、`SSEEvent` 和 `SSEConfiguration`，支持后台解析、主线程回调、游标续传、退避、Retry-After 和缓冲上限。
+- 统一注入 Alamofire Session。相同凭证存储与会话合并并发刷新，单个请求的 401 最多重试一次。
+- 普通异步请求和流式订阅传播取消，多个消费者独立结束。单次流按 SSE、完整 JSON 或逐行 JSON 分帧。
+- 修复上传下载暂停恢复、取消和删除时的并发名额管理，隔离过期回调。下载改用文件 URL 和临时文件，避免错误响应覆盖目标文件。
+- 网络日志默认关闭，DEBUG 下支持元数据或脱敏预览及自定义接收器。
+
+### 破坏性变更
+
+- 移除 `intercept***` 的 8 个字符串失败回调重载。使用 `failure` 接收 `CryoFailure`，通过 `failure.message` 获取文案。省略局部回调时仍执行已配置的全局处理。`response***` 的 `failed(CryoError)` 保持不变。
+- 移除 `DefaultInterceptor` 的两个废弃初始化器，改用闭包配置业务成功条件、数据提取和错误文案。
+- 移除 `TokenManagerProtocol.clearToken()` 的空字符串默认实现。自定义实现需自行清除凭证。
+
+### 接入注意事项
+
+- SwiftPM 试用时指定精确版本 `2.0.0-beta.1`。生产项目可继续使用 `1.0.4`。
+- SSE 断线补发依赖服务端支持 `Last-Event-ID`，后台通知和生命周期由 App 管理。
+- 网络层与 SSE 已通过本地模拟测试，生产服务及真机推送尚未联调。
+
+## 1.0.4
 
 ### 拦截器便捷配置
 

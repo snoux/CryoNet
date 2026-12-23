@@ -1,4 +1,5 @@
 import Foundation
+import Alamofire
 
 /// 全局管理多个 DownloadManager 实例（每个可设置并发数、任务隔离）
 public actor DownloadManagerPool {
@@ -9,12 +10,19 @@ public actor DownloadManagerPool {
     /// - Parameters:
     ///   - identifier: 标识符（如 "default"、"image"、"video" 等）
     ///   - maxConcurrentDownloads: 并发数（首次创建时生效，已存在则忽略）
+    ///   - interceptor: 首次创建时使用的请求拦截器。
+    ///   - tokenManager: 当前账号的凭证管理器，传入相同实例以合并并发刷新。
+    ///   - session: 首次创建时使用的会话，默认 Session.default。
+    ///   - logging: 首次创建时使用的日志配置，默认关闭。
     /// - Returns: DownloadManager 实例
-    public func manager(for identifier: String, maxConcurrentDownloads: Int = 3) -> DownloadManager {
+    public func manager(for identifier: String, maxConcurrentDownloads: Int = 3,
+                        session: Session = .default, interceptor: RequestInterceptorProtocol? = nil,
+                        tokenManager: TokenManagerProtocol? = nil, logging: CryoLogConfiguration = .init()) -> DownloadManager {
         if let exist = managers[identifier] {
             return exist
         }
-        let manager = DownloadManager(identifier: identifier, maxConcurrentDownloads: maxConcurrentDownloads)
+        let manager = DownloadManager(identifier: identifier, maxConcurrentDownloads: maxConcurrentDownloads,
+                                      interceptor: interceptor, tokenManager: tokenManager, session: session, logging: logging)
         managers[identifier] = manager
         return manager
     }

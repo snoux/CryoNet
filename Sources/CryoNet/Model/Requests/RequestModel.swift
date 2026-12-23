@@ -22,7 +22,6 @@ import Alamofire
 ///   - 支持自定义 CryoParameterEncoder，便于特殊接口适配。
 ///
 /// - SeeAlso: ``CryoParameterEncoder``, ``CryoNet/request(_:parameters:headers:interceptor:)``
-@available(iOS 13, *)
 public struct RequestModel {
     /// api 接口路径（如 "/user/info"）
     var path: String

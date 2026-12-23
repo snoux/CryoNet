@@ -17,23 +17,21 @@ import SwiftyJSON
 /// }
 /// ```
 public protocol TokenManagerProtocol: Sendable {
+    /// 并发刷新按此对象的身份合并。引用类型默认使用自身，值类型可返回共享凭证存储。
+    var refreshIdentity: AnyObject? { get }
     /// 获取当前 Token
     func getToken() async -> String?
     /// 设置新的 Token
     func setToken(_ newToken: String) async
-    /// 清除当前 Token
+    /// 清除当前 Token 及其持久化副本，完成后 getToken() 应返回 nil。
     func clearToken() async
     /// 刷新 Token（如支持则返回新 token）
     func refreshToken() async -> String?
 }
 
 public extension TokenManagerProtocol {
-    /// 默认清除 Token 实现。
-    ///
-    /// 自定义 Token 管理器建议重写本方法，清除 Keychain、UserDefaults、数据库等持久化存储。
-    /// 默认实现通过设置空字符串保持旧实现源码兼容；默认拦截器会忽略空字符串 Token，不会注入 `Authorization`。
-    func clearToken() async {
-        await setToken("")
+    var refreshIdentity: AnyObject? {
+        type(of: self) is AnyObject.Type ? self as AnyObject : nil
     }
 }
 

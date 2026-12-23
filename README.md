@@ -2,14 +2,24 @@
 
 基于 Alamofire + SwiftyJSON 的 Swift 网络层封装，适用于 iOS/macOS/tvOS/watchOS。
 
-`CryoNet` 主要做了三件事：
+**2.0.0-beta.1 预发布** · [变更记录](CHANGELOG.md) · [升级迁移](#升级迁移) · [1.0.4 正式版](https://github.com/snoux/CryoNet/releases/tag/1.0.4)
+
+本版包含不兼容的 API 调整。试用时请在 Swift Package Manager 中选择 Exact Version，或在 `Package.swift` 的依赖列表中指定精确版本。
+
+```swift
+.package(url: "https://github.com/snoux/CryoNet.git", exact: "2.0.0-beta.1")
+```
+
+## 主要功能
+
 - 统一请求配置（`baseURL`、默认 `headers`、超时、token、拦截器）
 - 统一响应处理（`Data` / `JSON` / `Decodable` / `JSONParseable`）
 - 提供独立的批量上传与下载管理器（并发、队列、状态回调）
+- 支持单次流式响应与前台 SSE 实时订阅（自动重连、鉴权刷新、事件续传）
 
-## 本次更新：统一失败模型与全局处理入口
+## 统一失败模型与全局处理入口
 
-本次更新保持原有 `failed(String)` 调用方式可用，将 HTTP、业务、网络和解析失败统一为 `CryoFailure`，并由拦截器的 `handleFailure` 作为唯一全局处理入口。
+拦截请求将 HTTP、业务、网络和解析失败统一为 `CryoFailure`，并由拦截器的 `handleFailure` 作为唯一全局处理入口。
 
 主要变化：
 
@@ -21,14 +31,14 @@
 - 新增 `failure: (CryoFailure) -> Void` 局部回调，仅在当前请求需要额外处理时传入。
 - 新增 `extractBusinessCode`，用于提取服务端业务错误码。
 - 新增可选 `AuthenticationSessionManaging` 与默认 Actor 实现，使用 UUID revision 防止并发重复退出及旧请求影响新会话。
-- 保留 `.validate()` 和现有 401 Token 刷新、自动重试机制。
+- 普通请求保留 `.validate()`，上传和下载校验 HTTP 2xx。每个请求最多因 401 重试一次。
 
 失败流转顺序：
 
 ```text
 收到响应
 ├─ HTTP 非 2xx
-│  ├─ 401 先按现有机制刷新 Token 并重试
+│  ├─ 401 先检查会话，共用凭证刷新并最多重试一次
 │  └─ 不再重试或重试后仍失败
 │     → CryoFailure(.http / .authenticationExpired)
 ├─ HTTP 2xx
@@ -42,12 +52,14 @@
 
 使用支持 CryoFailureHandling 的拦截器处理 intercept*** 响应时
 → handleFailure（该拦截器的全局处理）
-→ failure / failed（当前请求，可选）
+→ failure（当前请求，可选）
 ```
 
-兼容性说明：
+### 升级迁移
 
-- 原有 `failed: (String) -> Void` 保留，旧代码不需要修改。
+- `intercept***` 的字符串回调已移除。将 `failed: { message in print(message) }` 改为 `failure: { failure in print(failure.message) }`。只处理成功时可省略 `failure`。直接调用 `response***` 仍使用 `failed: (CryoError) -> Void`。
+- 使用 `successCode`、`successDataKey` 或自定义字段名的旧版 `DefaultInterceptor` 初始化器已移除。请用 `isSuccess`、`extractData` 和 `extractFailureReason` 闭包指定业务规则。
+- 直接实现 `TokenManagerProtocol` 时必须提供 `clearToken()`，清除内存和持久化凭证。`DefaultTokenManager` 已提供内存清除实现。
 - 原有 `success` 回调、业务数据提取和模型解析方式不变。
 - `handleFailure` 只属于当前请求使用的拦截器；未配置拦截器，或自定义拦截器未实现 `CryoFailureHandling` 时，不会调用。
 - `DefaultInterceptor.handleFailure` 默认为空实现，不重写时不会产生额外动作。
@@ -68,7 +80,7 @@ https://gitee.com/snoux/CryoNet.git
 ```
 
 依赖：
-- Alamofire `>= 5.11.1`
+- Alamofire `>= 5.10.2`
 - SwiftyJSON `>= 5.0.2`
 
 ## 快速开始
@@ -167,7 +179,7 @@ cryoNet.request(API.newsList)
 ### 使用 SwiftyJSON 模型解析
 
 ```swift
-struct NewsItem: JSONParseable {
+struct NewsItem: JSONParseable, Codable, Sendable {
     let title: String
     init?(json: JSON) {
         self.title = json["title"] ?? ""
@@ -186,8 +198,8 @@ cryoNet.request(API.newsList)
 cryoNet.request(API.newsList)
     .interceptJSONModelArray(type: NewsItem.self) { list in
         // list 来自初始化CryoNet配置的拦截器或发送请求时配置的拦截器提取后的数据
-    } failed: { message in
-        print(message)
+    } failure: { failure in
+        print(failure.message)
     }
 
 // 注意：如果未配置拦截器，intercept*** 会直接失败，
@@ -265,9 +277,8 @@ cryoNet.request(API.newsList)
     .interceptModel(type: NewsItem.self) { model in
         // 这里通常已经是 data 对应的模型，不再关心 code/msg
         print(model)
-    } failed: { message in
-        // 统一失败信息，便于直接提示用户
-        print(message)
+    } failure: { failure in
+        print(failure.message)
     }
 ```
 
@@ -612,7 +623,7 @@ actor AppAuthenticationSession: AuthenticationSessionManaging {
 
 HTTP 401 仍会先由 Alamofire `RequestRetrier` 尝试刷新 Token 并重试；只有刷新失败或重试后仍然失败才进入 `handleFailure`。HTTP 200 下的业务登录失效码会直接进入 `handleFailure`。如果该业务码也需要自动刷新并重放原请求，则需要额外的异步业务重试机制，不建议在 `handleFailure` 中直接重放 `URLRequest`。
 
-> `handleFailure` 不依赖局部 `failed` / `failure` 闭包，但仍需要通过 `interceptModel`、`interceptJSON` 等响应 API 消费响应，才能解析服务端业务状态。仅创建 `request()` 而不注册任何响应处理时，业务 JSON 不会被解析。
+> `handleFailure` 不依赖局部 `failure` 闭包，但仍需要通过 `interceptModel`、`interceptJSON` 等响应 API 消费响应，才能解析服务端业务状态。仅创建 `request()` 而不注册任何响应处理时，业务 JSON 不会被解析。
 
 ### 完整接入示例
 
@@ -747,27 +758,10 @@ cryoNet.request(API.userDetail, parameters: ["id": 1001])
     )
 ```
 
-6. 原有字符串失败回调仍可使用：
-
-```swift
-cryoNet.request(API.userDetail, parameters: ["id": 1001])
-    .interceptModel(
-        type: User.self,
-        success: { user in
-            print(user)
-        },
-        failed: { message in
-            // 兼容旧代码，但这里只能获取错误文案。
-            print(message)
-        }
-    )
-```
-
 全局与局部处理的职责建议：
 
 - `handleFailure`：处理退出登录、全局提示、日志、监控上报等所有请求的公共动作。
 - `failure(CryoFailure)`：当前页面停止 loading、展示空态、提供重试按钮等局部动作。
-- `failed(String)`：保留给旧代码或只需错误文案的简单场景。
 
 ### 不使用 `DefaultInterceptor` 时如何配置
 
@@ -830,15 +824,119 @@ final class MyBusinessInterceptor: DefaultInterceptor, @unchecked Sendable {
 ### 自定义 Token 管理
 
 ```swift
-final class MyTokenManager: TokenManagerProtocol, @unchecked Sendable {
-    func getToken() async -> String? { "token" }
-    func setToken(_ newToken: String) async {}
-    func clearToken() async {}
+actor MyTokenManager: TokenManagerProtocol {
+    private var token: String?
+    func getToken() async -> String? { token }
+    func setToken(_ newToken: String) async { token = newToken }
+    func clearToken() async { token = nil }
     func refreshToken() async -> String? { nil }
 }
 ```
 
+## 会话、鉴权与日志
+
+```swift
+import Alamofire
+import CryoNet
+
+let credentials = DefaultTokenManager()
+let auth = DefaultInterceptor()
+let net = CryoNet { config in
+    config.baseURL = "https://api.example.com"
+    config.session = Session.default
+    config.tokenManager = credentials
+    config.interceptor = auth
+    config.logging.level = .metadata
+    config.logging.sensitiveKeys = ["pin", "mobile"]
+    config.logging.bodyLimit = 512
+    config.logging.output = { print($0) }
+}
+
+let config = net.getConfiguration()
+let downloads = DownloadManager(
+    baseURL: URL(string: config.baseURL),
+    interceptor: auth, tokenManager: credentials,
+    session: config.session, logging: config.logging
+)
+```
+
+- 普通请求、单次流和 SSE 复用配置中的会话，默认是 `Session.default`。上传下载管理器及实例池可传入相同的 `session`、`interceptor`、`tokenManager` 和 `logging`。实例池按标识复用首次配置，切换账号时请先取消旧任务并移除旧实例。CryoNet 会主动启动请求，包括传入禁用自动启动的会话时。
+- 示例中的默认凭证管理器不会自行刷新。接入时实现 `refreshToken()`，成功后先存储新值再返回，失败返回 nil 或空字符串。相同管理器和登录 revision 的并发 401 共享一次刷新。值类型管理器可通过 `refreshIdentity` 返回同一凭证存储对象，未提供时独立刷新。请让刷新接口避开业务重试链，并确保可重放的写操作具有幂等保护。
+- 配置 `AuthenticationSessionManaging` 后，仅已登录且 revision 相同的请求参与刷新。刷新结果写入业务存储前也应核对账号，防止退出后写回过期凭证。取消某个请求不会中断其他请求等待的刷新。
+- 取消 Swift Task 会结束当前异步订阅。通过同一 `CryoResult` 或 `CryoStreamResult` 注册的最后一个消费者取消时会取消底层请求。直接操作底层 Alamofire 请求的订阅不在此计数内。
+- 网络日志默认 `.off`，仅 DEBUG 构建可开启。`.metadata` 记录请求 ID、主机、方法、HTTP 状态和耗时，SSE 记录握手耗时。`.debug` 额外记录脱敏的请求头和 JSON 预览。内置规则覆盖 Authorization、Cookie、Token、密码等字段，可按业务追加敏感键。预览默认 1024 字符，超过 256 KiB 或非 JSON 的正文仅记录大小。不会打印 URL 路径、查询串、完整 cURL 和流式消息正文。
+
+## 前台实时消息（SSEClient）
+
+将已配置的 `CryoNet` 实例传入，按账号持有一个订阅。App 在进入前台时调用 `activate()`，进入后台时调用 `deactivate()`，退出或切换账号时取消并销毁旧实例。后台推送和 APNs 注册由 App 负责。
+
+```swift
+import CryoNet
+
+@MainActor
+final class OrderMessages {
+    private let stream: SSEClient
+
+    init(net: CryoNet) {
+        stream = net.sseClient(path: "/events")
+    }
+
+    func activate() {
+        stream.connect { update in
+            switch update {
+            case .connected: print("已连接")
+            case .event(let message):
+                print(message.event, message.id as Any, message.data)
+            case .reconnecting(let seconds, _): print("等待重连", seconds)
+            case .failed(let failure): print(failure.message)
+            case .closed: print("订阅已结束")
+            }
+        }
+    }
+
+    func deactivate() { stream.cancel() }
+}
+```
+
+- GET 地址由 `baseURL + path` 得到。默认复用 CryoNet 配置中的会话、基础请求头和请求拦截器，可传 `headers` 覆盖业务头。等待数据默认超时 60 秒。自定义 Session 建议关闭额外的自动重试。
+- 回调在主线程，闭包中引用持有者时用 `[weak self]`。重复连接无效，`cancel()` 静默停止，保留内存中的 `lastEventID`。不要在 `.reconnecting` 中再次启动连接。
+- 配有拦截器时，401 最多尝试一次共享刷新，Token 管理器需保存新值供下一次请求适配。刷新失败或再次 401 时触发一次 `.failed`。订阅仅通过上述回调报告状态，不调用普通请求的 JSON 响应拦截和全局失败回调。配置认证会话时，重新连接前若发现 revision 已变或正在退出，会静默停止。
+- 正常断流、超时、断网等暂时性连接错误和 HTTP 408、429、500、502、503、504 会自动重连。首次等待 1 秒，之后翻倍，最长 60 秒，收到消息后重置。服务端 `retry` 以毫秒指定基础间隔，限制在 0.5～60 秒。`autoReconnect: false` 关闭断线重连。204 正常结束，403、错误的响应类型、TLS 错误等终止订阅。
+
+### 可选策略与续传
+
+```swift
+@MainActor
+func makeSubscription(net: CryoNet, savedID: String?) -> SSEClient {
+    let policy = SSEConfiguration(
+        initialDelay: 1, minimumDelay: 0.5, maximumDelay: 60,
+        jitter: 0.2, maximumRetries: 8,
+        maximumLineBytes: 256 * 1024, maximumEventBytes: 1024 * 1024
+    )
+    return net.sseClient(path: "/events", configuration: policy, lastEventID: savedID)
+}
+```
+
+- `state` 可读取当前阶段。解析在独立串行队列执行，事件和状态回调按序回到主线程。默认单行上限 256 KiB，单事件上限 1 MiB，超限以 `.failed` 终止。
+- 默认无限次重连且无抖动。示例允许连续重连 8 次，每次随机增加至多 20% 等待时间。有效的 `Retry-After` 秒数或 HTTP 日期可将等待时间延长到超过退避上限，最长一天。重连次数耗尽后，正常 EOF 返回 `.closed`，错误返回 `.failed`。
+- `lastEventID` 只在内存保留。跨启动续传时，由 App 按账号和订阅保存已处理的游标，并在初始化时传入。不要把另一个账号的游标带到新会话。
+
+### 服务端续传约定
+
+返回 HTTP 200 和 `Content-Type: text/event-stream`，按 [SSE 规范](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation) 使用 UTF-8，每条消息以空行结束并及时刷新，关闭代理缓冲。空闲时可每 15 秒发送一次 `: ping\n\n`。
+
+```text
+id: 42
+event: order.updated
+data: {"orderId":"A12","status":"paid"}
+
+```
+
+每条需补发的消息应带稳定、唯一的 ID。重连将最近完整事件块的非空 ID 放入 `Last-Event-ID`，空 `id:` 清除游标。服务端需按账号和订阅范围保存历史，按顺序补发该 ID **之后** 的消息，再衔接实时流。客户端不会自动推断丢失内容，也不会过滤合法的同 ID 消息。App 应按业务 ID 和版本幂等处理 SSE 与 APNs，首次启动、游标过期或历史不可用时通过普通 HTTP 同步订单和未读数。
+
 ## 流式请求（SSE / JSON / Decodable）
+
+以下为单次流式请求接口。需要事件类型、续传或自动重连时使用上面的 `SSEClient`。
 
 ```swift
 let streamModel = RequestModel.streamRequest(path: "/stream", method: .get)
@@ -855,6 +953,8 @@ Task {
 }
 ```
 
+`dataStream()` 直接提供网络块。其他模型流收到首批数据后读取 MIME 类型，`text/event-stream` 共用 SSE 解析器，`application/json` 和 `+json` 在正常结束后解码完整文档，NDJSON 按 LF 或 CRLF 分行，未知类型的模型流按行解码。JSON 文档或单行上限为 16 MiB。需要强制逐行时使用 `lineDelimitedDecodableStream`。取消和解析错误不会触发单次流自动重连。
+
 可用流接口：
 - `dataStream()`
 - `jsonStream()`
@@ -866,6 +966,8 @@ Task {
 - `sseDecodableStream(_:)`
 
 ## 批量下载
+
+下载与上传暂停时释放并发名额，恢复时继续原请求。取消或失败后调用 `resumeTask` 会从头重试，未提供跨进程断点续传。删除和取消都会忽略旧请求的迟到回调。下载先写同目录临时文件，通过 HTTP 2xx 校验后才替换目标文件。成功文件按 URL 处理，HTTP 错误正文最多读取 64 KiB。
 
 下载与基础 `CryoNetConfiguration` 解耦，使用 `DownloadManager` 单独管理。
 
@@ -1044,7 +1146,7 @@ print(active.count, completed.count, failed.count, cancelled.count)
 - 超时优先级：`RequestModel.overtime > 0` 时使用请求级超时；否则回退到 `CryoNetConfiguration.defaultTimeout`。
 - 批量上传/下载的 URL、headers、并发配置在各自 manager 内独立维护。
 - 默认 `DefaultInterceptor` 不强依赖固定字段，建议通过 `isSuccess/extractData/extractFailureReason` 声明业务结构。
-- 调试日志主要在 `DEBUG` 下输出。
+- 网络调试日志仅在 `DEBUG` 下按配置输出。
 - `DownloadManagerPool.removeManager/removeAll` 与 `UploadManagerPool.removeManager` 为 `async` 方法，调用时需要 `await`，返回时清理已完成。
 
 ## 资源

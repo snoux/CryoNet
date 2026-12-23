@@ -143,7 +143,11 @@ public actor DownloadManager {
     private var tasks: [UUID: DownloadTask] = [:]
     private var delegates: NSHashTable<AnyObject> = NSHashTable.weakObjects()
     private var maxConcurrentDownloads: Int
-    private var currentDownloadingCount: Int = 0
+    private let session: Session
+    private let logging: CryoLogConfiguration
+    /// 暂停只释放名额，取消或完成才移除请求批次。
+    private var running = Set<UUID>()
+    private var attempts: [UUID: UUID] = [:]
     private var pendingQueue: [UUID] = []
     private var lastBatchState: DownloadBatchState = .idle
     private var overallCompletedCalled: Bool = false
@@ -175,6 +179,8 @@ public actor DownloadManager {
     ///   - maxConcurrentDownloads: 最大并发数，默认3
     ///   - headers: 全局请求头
     ///   - interceptor: 业务拦截器
+    ///   - session: 请求会话，建议与 CryoNet 配置共用。
+    ///   - logging: 调试日志配置，默认关闭。
     ///   - tokenManager: Token 管理
     ///
     /// - Note:
@@ -186,11 +192,15 @@ public actor DownloadManager {
         maxConcurrentDownloads: Int = 3,
         headers: HTTPHeaders? = nil,
         interceptor: RequestInterceptorProtocol? = nil,
-        tokenManager: TokenManagerProtocol? = nil
+        tokenManager: TokenManagerProtocol? = nil,
+        session: Session = .default,
+        logging: CryoLogConfiguration = .init()
     ) {
+        self.session = session
+        self.logging = logging
         self.identifier = identifier
         self.baseURL = baseURL
-        self.maxConcurrentDownloads = maxConcurrentDownloads
+        self.maxConcurrentDownloads = max(1, maxConcurrentDownloads)
         self.globalHeaders = headers
         self.interceptor = interceptor
         self.tokenManager = tokenManager
@@ -392,12 +402,8 @@ public actor DownloadManager {
     public func removeAllTasks(shouldDeleteFile: Bool = true) {
         let ids = allTaskIDs()
         for id in ids {
-            // 先取消（移除前确保下载终止&文件可选删除）
             cancelTask(id: id, shouldDeleteFile: shouldDeleteFile)
             tasks[id] = nil
-            if let idx = pendingQueue.firstIndex(of: id) {
-                pendingQueue.remove(at: idx)
-            }
         }
         notifyTaskListUpdate()
         notifyProgressAndBatchState()
@@ -470,15 +476,17 @@ public actor DownloadManager {
         updateBatchStateIfNeeded()
     }
     public func pauseTask(id: UUID) {
-        guard var task = tasks[id], task.state == .downloading else { return }
+        guard var task = tasks[id], task.state == .downloading || pendingQueue.contains(id) else { return }
+        pendingQueue.removeAll { $0 == id }
         task.response?.suspend()
-        currentDownloadingCount = max(0, currentDownloadingCount - 1)
+        running.remove(id)
         task.state = .paused
         tasks[id] = task
         notifyTaskListUpdate()
         notifyProgressAndBatchState()
         Task { self.checkAndStartNext() }
     }
+    /// 暂停时复用底层请求，取消或失败后从头发起新请求。
     public func resumeTask(id: UUID) {
         guard let task = tasks[id] else {return}
         if task.state == .paused || task.state == .idle || task.state == .failed || task.state == .cancelled{
@@ -490,29 +498,14 @@ public actor DownloadManager {
     }
     public func cancelTask(id: UUID, shouldDeleteFile: Bool = false) {
         guard var task = tasks[id] else { return }
-        if let idx = pendingQueue.firstIndex(of: id) {
-            pendingQueue.remove(at: idx)
-            if shouldDeleteFile, FileManager.default.fileExists(atPath: task.destination.path) {
-                try? FileManager.default.removeItem(at: task.destination)
-            }
-            task.state = .cancelled
-            tasks[id] = task
-            notifyTaskListUpdate()
-            notifyProgressAndBatchState()
-            updateBatchStateIfNeeded()
-            return
-        }
-        if task.state == .downloading {
-            task.response?.cancel()
-            currentDownloadingCount = max(0, currentDownloadingCount - 1)
-            if shouldDeleteFile, FileManager.default.fileExists(atPath: task.destination.path) {
-                try? FileManager.default.removeItem(at: task.destination)
-            }
-            Task { self.checkAndStartNext() }
-        } else if task.state == .completed || task.state == .failed || task.state == .paused || task.state == .idle {
-            if shouldDeleteFile, FileManager.default.fileExists(atPath: task.destination.path) {
-                try? FileManager.default.removeItem(at: task.destination)
-            }
+        pendingQueue.removeAll { $0 == id }
+        attempts[id] = nil
+        authenticationContexts[id] = nil
+        task.response?.cancel()
+        task.response = nil
+        if running.remove(id) != nil { Task { self.checkAndStartNext() } }
+        if shouldDeleteFile, FileManager.default.fileExists(atPath: task.destination.path) {
+            try? FileManager.default.removeItem(at: task.destination)
         }
         task.state = .cancelled
         tasks[id] = task
@@ -523,9 +516,6 @@ public actor DownloadManager {
     public func removeTask(id: UUID, shouldDeleteFile: Bool = true) {
         cancelTask(id: id, shouldDeleteFile: shouldDeleteFile)
         tasks[id] = nil
-        if let idx = pendingQueue.firstIndex(of: id) {
-            pendingQueue.remove(at: idx)
-        }
         notifyTaskListUpdate()
         notifyProgressAndBatchState()
         updateBatchStateIfNeeded()
@@ -535,8 +525,15 @@ public actor DownloadManager {
     /// 将任务加入队列或立即启动。参数/headers会应用到实际请求。
     private func enqueueOrStartTask(id: UUID) {
         guard var task = tasks[id] else { return }
-        guard task.state == .idle || task.state == .paused else { return }
-        if currentDownloadingCount < maxConcurrentDownloads {
+        guard [.idle, .paused, .failed, .cancelled].contains(task.state),
+              task.url.scheme != "about" else { return }
+        if task.state == .failed || task.state == .cancelled {
+            task.progress = 0
+            task.response = nil
+            task.state = .idle
+            tasks[id] = task
+        }
+        if running.count < maxConcurrentDownloads {
             startTaskInternal(id: id)
         } else {
             if !pendingQueue.contains(id) {
@@ -551,13 +548,22 @@ public actor DownloadManager {
     private func startTaskInternal(id: UUID) {
         guard var currentTask = tasks[id] else { return }
         guard currentTask.state == .idle || currentTask.state == .paused else { return }
+        pendingQueue.removeAll { $0 == id }
+        running.insert(id)
         currentTask.state = .downloading
         tasks[id] = currentTask
-        let destinationURL = currentTask.destination
+        if let existing = currentTask.response, attempts[id] != nil {
+            existing.resume()
+            return
+        }
+        let attempt = UUID()
+        attempts[id] = attempt
+        let destinationURL = currentTask.destination.deletingLastPathComponent()
+            .appendingPathComponent(".cryo-" + attempt.uuidString)
+        let started = ProcessInfo.processInfo.systemUptime
         let destination: DownloadRequest.Destination = { _, _ in
             (destinationURL, [.createIntermediateDirectories, .removePreviousFile])
         }
-        currentDownloadingCount += 1
         
         // 合并全局header和任务header
         var mergedHeaders = globalHeaders ?? HTTPHeaders()
@@ -569,10 +575,11 @@ public actor DownloadManager {
         let method: HTTPMethod = .get // 如需post/put可扩展参数
         let urlRequestConvertible: URLConvertible
         if method == .get, let parameters = currentTask.parameters, !parameters.isEmpty {
-            var components = URLComponents(url: currentTask.url, resolvingAgainstBaseURL: false)!
+            var components = URLComponents(url: currentTask.url, resolvingAgainstBaseURL: false)
             let queryItems: [URLQueryItem] = parameters.map { (k,v) in URLQueryItem(name: k, value: "\(v)") }
-            components.queryItems = (components.queryItems ?? []) + queryItems
-            urlRequestConvertible = components.url ?? currentTask.url
+            let existing = components?.queryItems ?? []
+            components?.queryItems = existing + queryItems
+            urlRequestConvertible = components?.url ?? currentTask.url
         } else {
             urlRequestConvertible = currentTask.url
         }
@@ -592,26 +599,32 @@ public actor DownloadManager {
             authenticationContext: authenticationContext
         )
 
-        let request = AF.download(
+        let request = session.download(
             urlRequestConvertible,
             method: method,
             headers: mergedHeaders,
             interceptor: interceptorAdapter,
             to: destination
         )
+            .validate(statusCode: 200..<300)
             .downloadProgress { [weak self] progress in
-                Task { await self?.onProgress(id: id, progress: progress.fractionCompleted) }
+                Task { await self?.onProgress(id: id, attempt: attempt, progress: progress.fractionCompleted) }
             }
-            .responseData { [weak self] response in
-                Task { await self?.onComplete(id: id, response: response) }
+            .responseURL { [weak self] response in
+                guard let self else {
+                    try? FileManager.default.removeItem(at: destinationURL)
+                    return
+                }
+                Task { await self.onComplete(id: id, attempt: attempt, response: response, staging: destinationURL, started: started) }
             }
+        if !session.startRequestsImmediately { request.resume() }
         currentTask.response = request
         tasks[id] = currentTask
     }
     
     /// 检查等待队列，尝试启动下一个任务
     private func checkAndStartNext() {
-        while currentDownloadingCount < maxConcurrentDownloads, !pendingQueue.isEmpty {
+        while running.count < maxConcurrentDownloads, !pendingQueue.isEmpty {
             let nextId = pendingQueue.removeFirst()
             if let task = tasks[nextId], task.state == .idle {
                 startTaskInternal(id: nextId)
@@ -621,8 +634,8 @@ public actor DownloadManager {
     }
     
     // MARK: - 下载事件处理
-    private func onProgress(id: UUID, progress: Double) {
-        guard var currentTask = tasks[id] else { return }
+    private func onProgress(id: UUID, attempt: UUID, progress: Double) {
+        guard attempts[id] == attempt, var currentTask = tasks[id] else { return }
         currentTask.progress = progress
         if currentTask.state == .downloading {
             tasks[id] = currentTask
@@ -631,78 +644,51 @@ public actor DownloadManager {
             notifySingleTaskUpdate(currentTask)
         }
     }
-    private func onComplete(id: UUID, response: AFDownloadResponse<Data>) async {
-        guard var currentTask = tasks[id] else { return }
-        currentDownloadingCount = max(0, currentDownloadingCount - 1)
-        let authenticationRevision = authenticationContexts[id]?.revision
-        defer { authenticationContexts[id] = nil }
-        defer { Task { self.checkAndStartNext() } }
-
-        // 优先判断是否为取消（Alamofire/URLSession cancel）
-        if let afError = response.error?.asAFError, afError.isExplicitlyCancelledError {
-            currentTask.state = .cancelled
-            notifyGlobalFailure(
-                error: afError,
-                response: response.response,
-                responseData: response.value,
-                request: response.request,
-                authenticationRevision: authenticationRevision,
-                preferredKind: .cancelled
-            )
-        } else if let nsError = response.error as NSError?, nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled {
-            currentTask.state = .cancelled
-            notifyGlobalFailure(
-                error: nsError,
-                response: response.response,
-                responseData: response.value,
-                request: response.request,
-                authenticationRevision: authenticationRevision,
-                preferredKind: .cancelled
-            )
-        } else {
-            let fileExists = FileManager.default.fileExists(atPath: currentTask.destination.path)
-            let httpCode = response.response?.statusCode ?? 0
-            let noError = response.error == nil
-
-            // 判断下载是否真正成功：无错误、HTTP状态码为200～299、文件已写入本地
-            if noError, (200...299).contains(httpCode), fileExists {
-                currentTask.progress = 1.0
-                currentTask.state = .completed
-                tasks[id] = currentTask
-    #if canImport(Photos)
-                if currentTask.saveToAlbum {
-                    if #available(iOS 14, watchOS 7, macOS 11, *) {
-                        await Self.saveToAlbumIfNeeded(fileURL: currentTask.destination)
-                    }
-                }
-    #endif
+    private func onComplete(id: UUID, attempt: UUID, response: AFDownloadResponse<URL>,
+                            staging: URL, started: TimeInterval) async {
+        let files = FileManager.default
+        defer { try? files.removeItem(at: staging) }
+        guard attempts[id] == attempt, var task = tasks[id] else { return }
+        attempts[id] = nil
+        running.remove(id)
+        pendingQueue.removeAll { $0 == id }
+        let revision = authenticationContexts.removeValue(forKey: id)?.revision
+        if let request = task.response { logging.write(request, started: started) }
+        do {
+            let file = try response.result.get()
+            if files.fileExists(atPath: task.destination.path) {
+                _ = try files.replaceItemAt(task.destination, withItemAt: file)
             } else {
-                currentTask.state = .failed
-                let error: Error
-                if let responseError = response.error {
-                    error = responseError
-                } else {
-                    error = NSError(
-                        domain: "HTTPError",
-                        code: httpCode,
-                        userInfo: [NSLocalizedDescriptionKey: "下载失败"]
-                    )
-                }
-                notifyGlobalFailure(
-                    error: error,
-                    response: response.response,
-                    responseData: response.value,
-                    request: response.request,
-                    authenticationRevision: authenticationRevision
-                )
+                try files.moveItem(at: file, to: task.destination)
             }
+            task.progress = 1
+            task.state = .completed
+        } catch {
+            let cancelled = response.error?.isExplicitlyCancelledError == true ||
+                (response.error?.underlyingError as? URLError)?.code == .cancelled
+            task.state = cancelled ? .cancelled : .failed
+            var body: Data?
+            // 错误正文最多读取 64 KiB，成功的文件不读入内存。
+            if let code = response.response?.statusCode, !(200..<300).contains(code),
+               let handle = try? FileHandle(forReadingFrom: staging) {
+                defer { try? handle.close() }
+                body = try? handle.read(upToCount: 65536)
+            }
+            notifyGlobalFailure(error: error, response: response.response, responseData: body,
+                                request: response.request, authenticationRevision: revision,
+                                preferredKind: cancelled ? .cancelled : nil)
         }
-        tasks[id] = currentTask
+        tasks[id] = task
         notifyTaskListUpdate()
-        notifyProgressAndBatchState()
-        notifySingleTaskUpdate(currentTask)
+        notifySingleTaskUpdate(task)
+        checkAndStartNext()
+        #if canImport(Photos)
+        if task.state == .completed && task.saveToAlbum {
+            await Self.saveToAlbumIfNeeded(fileURL: task.destination)
+        }
+        #endif
     }
-    
+
     /// 推送单任务更新事件
     private func notifySingleTaskUpdate(_ task: DownloadTask) {
         for delegate in delegates.allObjects {
@@ -861,7 +847,7 @@ public actor DownloadManager {
     private static func saveToAlbumIfNeeded(fileURL: URL) async {
         let category = mimeTypeForURL(fileURL).category
         guard category == .image || category == .video else { return }
-        if #available(iOS 14, watchOS 7, macOS 11, *) {
+        if #available(iOS 14, *) {
             let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
             switch status {
             case .authorized:

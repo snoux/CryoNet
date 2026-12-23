@@ -29,9 +29,12 @@ import SwiftyJSON
 ///   - `TokenManagerProtocol` 和 `RequestInterceptorProtocol` 允许您实现自定义的认证和请求处理逻辑。
 ///
 /// - SeeAlso: ``CryoNet``, ``TokenManagerProtocol``, ``RequestInterceptorProtocol``
-@available(macOS 10.15, iOS 13, *)
 public struct CryoNetConfiguration: Sendable {
-    /// 基础URL
+    /// 普通请求、单次流与 SSE 共用的会话。
+    public var session: Session
+    /// 默认关闭。仅 DEBUG 构建会输出经过脱敏的请求日志。
+    public var logging = CryoLogConfiguration()
+    /// 基础 URL
     public var baseURL: String
     /// 基础请求头
     public var basicHeaders: [HTTPHeader]
@@ -50,6 +53,7 @@ public struct CryoNetConfiguration: Sendable {
     ///   - defaultTimeout: 默认超时时间（秒）。默认为 30 秒。
     ///   - tokenManager: 用于管理 Token 的实例。默认为 ``DefaultTokenManager``()。
     ///   - interceptor: 请求拦截器实例。默认为 `nil`。
+    ///   - session: 普通与流式请求共用的会话，默认为 `Session.default`。
     ///
     /// ### 使用示例
     /// ```swift
@@ -67,8 +71,10 @@ public struct CryoNetConfiguration: Sendable {
         basicHeaders: [HTTPHeader] = [HTTPHeader(name: "Content-Type", value: "application/json")],
         defaultTimeout: TimeInterval = 30,
         tokenManager: TokenManagerProtocol = DefaultTokenManager(),
-        interceptor: RequestInterceptorProtocol? = nil
+        interceptor: RequestInterceptorProtocol? = nil,
+        session: Session = .default
     ) {
+        self.session = session
         self.baseURL = baseURL
         self.basicHeaders = basicHeaders
         self.defaultTimeout = defaultTimeout
@@ -119,7 +125,6 @@ public struct CryoNetConfiguration: Sendable {
 ///   - 示例中演示了如何获取响应数据为模型,也可以响应为其他数据格式,或者直接从拦截器获取指定数据,具体请查看``CryoResult``
 ///
 /// - SeeAlso: ``CryoNetConfiguration``, ``RequestModel``, ``CryoResult``, ``CryoStreamResult``
-@available(macOS 10.15, iOS 13, *)
 public class CryoNet {
     /// 内部持有的 ``CryoNetConfiguration`` 实例，所有网络操作都将基于此配置。
     private let configurationActor: CryoNetConfiguration
@@ -236,10 +241,9 @@ public class CryoNet {
 }
 
 
-// MARK: - 私有扩展方法
+// MARK: - 内部辅助方法
 
-@available(macOS 10.15, iOS 13, *)
-private extension CryoNet {
+extension CryoNet {
 
     /// 合并请求头，处理重复项时，后面的请求头会覆盖前面的同名请求头。
     ///
@@ -257,7 +261,7 @@ private extension CryoNet {
     /// let merged = mergeHeaders(customHeaders, config: cryoNet.getConfiguration())
     /// print(merged) // 包含 basicHeaders 和 Custom-Header
     /// ```
-    private func mergeHeaders(_ headers: [HTTPHeader], config: CryoNetConfiguration) -> HTTPHeaders {
+    func mergeHeaders(_ headers: [HTTPHeader], config: CryoNetConfiguration) -> HTTPHeaders {
         let allHeaders = (config.basicHeaders + headers)
         // 合并去重，后面覆盖前面
         let uniqueHeaders = Dictionary(grouping: allHeaders, by: { $0.name.lowercased() })
@@ -304,7 +308,6 @@ private extension CryoNet {
 
 // MARK: - 公共接口方法
 
-@available(macOS 10.15, iOS 13, *)
 public extension CryoNet {
 
     /// 发起一个普通的 HTTP 网络请求（GET, POST, PUT, DELETE 等）。
@@ -371,7 +374,7 @@ public extension CryoNet {
             )
         }
         
-        let request = AF.request(
+        let request = config.session.request(
             fullURL,
             method: model.method,
             parameters: parameters,
@@ -381,8 +384,10 @@ public extension CryoNet {
         ) { $0.timeoutInterval = timeout }
         .validate()
         
+        if !config.session.startRequestsImmediately { request.resume() }
         return CryoResult(
             request: request,
+            session: config.session, logging: config.logging,
             interceptor: userInterceptor,
             authenticationContext: authenticationContext
         )
@@ -392,7 +397,6 @@ public extension CryoNet {
 
 // MARK: - 流式请求扩展
 
-@available(macOS 10.15, iOS 13, *)
 public extension CryoNet {
     /// 发起流式请求，并返回封装的 `CryoStreamResult`
     /// - Parameters:
@@ -427,12 +431,13 @@ public extension CryoNet {
         if let userInterceptor = userInterceptor {
             adapter = InterceptorAdapter(
                 interceptor: userInterceptor,
-                tokenManager: config.tokenManager
+                tokenManager: config.tokenManager,
+                authenticationSession: (userInterceptor as? AuthenticationSessionProviding)?.authenticationSession
             )
         }
         
         // 构造流式请求
-        let request = AF.streamRequest(
+        let request = config.session.streamRequest(
             requestURL,
             method: model.method,
             headers: mergedHeaders,
@@ -447,7 +452,8 @@ public extension CryoNet {
         }
         
         
-        // 返回 CryoStreamResult，只传入 request
-        return CryoStreamResult(request: request)
+        request.validate(statusCode: 200..<300)
+        if !config.session.startRequestsImmediately { request.resume() }
+        return CryoStreamResult(request: request, session: config.session, logging: config.logging)
     }
 }

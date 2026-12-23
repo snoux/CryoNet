@@ -146,7 +146,7 @@ public struct UploadTask<Model: JSONParseable>: Identifiable, Equatable {
 /// - Note:
 ///   - 需要准确判断上传结果(成功或失败),必须传入自定义拦截器，且该拦截器继承自`DefaultInterceptor`，并配置好响应数据结构（见下方示例）。
 ///   - 泛型`Model`必须实现`JSONParseable`协议，见下方示例。
-/// - SeeAlso: ``UploadFileItem``, ``UploadTask``, ``UploadManagerDelegate``
+/// - SeeAlso: ``UploadFileItem``, ``UploadTask``
 ///
 /// ### 配置拦截器和响应结构示例
 /// ```swift
@@ -221,7 +221,11 @@ public actor UploadManager<Model: JSONParseable> {
 
     // 任务存储
     internal var tasks: [UUID: UploadTask<Model>] = [:]
-    internal var currentUploadingCount = 0
+    private let session: Session
+    private let logging: CryoLogConfiguration
+    /// 暂停只释放名额，取消或完成才移除请求批次。
+    private var running = Set<UUID>()
+    private var attempts: [UUID: UUID] = [:]
     internal var pendingQueue: [UUID] = []
     internal var lastBatchState: UploadBatchState = .idle
 
@@ -252,6 +256,8 @@ public actor UploadManager<Model: JSONParseable> {
     ///   - headers: 全局HTTP请求头
     ///   - maxConcurrentUploads: 最大并发上传数
     ///   - interceptor: 必须继承自DefaultInterceptor
+    ///   - session: 请求会话，建议与 CryoNet 配置共用。
+    ///   - logging: 调试日志配置，默认关闭。
     ///   - tokenManager: Token管理器，默认DefaultTokenManager
     ///
     /// - Note: 必须正确配置 interceptor 和 Model 泛型。
@@ -262,13 +268,17 @@ public actor UploadManager<Model: JSONParseable> {
         headers: HTTPHeaders? = nil,
         maxConcurrentUploads: Int = 3,
         interceptor: DefaultInterceptor,
-        tokenManager: TokenManagerProtocol = DefaultTokenManager()
+        tokenManager: TokenManagerProtocol = DefaultTokenManager(),
+        session: Session = .default,
+        logging: CryoLogConfiguration = .init()
     ) {
+        self.session = session
+        self.logging = logging
         self.identifier = identifier
         self.uploadURL = uploadURL
         self.parameters = parameters
         self.headers = headers
-        self.maxConcurrentUploads = maxConcurrentUploads
+        self.maxConcurrentUploads = max(1, maxConcurrentUploads)
         self.interceptor = interceptor
         self.tokenManager = tokenManager
     }
@@ -363,11 +373,20 @@ public actor UploadManager<Model: JSONParseable> {
     ///
     /// - Parameter id: 任务ID
     public func startTask(id: UUID) {
-        guard var task = tasks[id], task.state == .idle || task.state == .paused || task.state == .cancelled else { return }
-        if currentUploadingCount < maxConcurrentUploads {
+        guard var task = tasks[id], [.idle, .paused, .cancelled, .failed].contains(task.state) else { return }
+        if running.count < maxConcurrentUploads {
             task.state = .uploading
             tasks[id] = task
-            currentUploadingCount += 1
+            pendingQueue.removeAll { $0 == id }
+            running.insert(id)
+            if let existing = task.response, attempts[id] != nil {
+                existing.resume()
+                return
+            }
+            task.progress = 0
+            let attempt = UUID()
+            attempts[id] = attempt
+            let started = ProcessInfo.processInfo.systemUptime
             let authenticationContext = interceptor.authenticationSession == nil
                 ? nil
                 : RequestAuthenticationContext()
@@ -377,9 +396,10 @@ public actor UploadManager<Model: JSONParseable> {
                 authenticationSession: interceptor.authenticationSession,
                 authenticationContext: authenticationContext
             )
-            let request = AF.upload(
-                multipartFormData: { multipart in
-                    for item in task.files {
+            let files = task.files
+            let request = session.upload(
+                multipartFormData: { [parameters] multipart in
+                    for item in files {
                         switch item.file {
                         case .fileData(let data):
                             let fileName = item.fileName ?? UUID().uuidString
@@ -391,7 +411,7 @@ public actor UploadManager<Model: JSONParseable> {
                             multipart.append(url, withName: item.name, fileName: fileName, mimeType: mimeType)
                         }
                     }
-                    self.parameters?.forEach { key, value in
+                    parameters?.forEach { key, value in
                         if let str = value as? String {
                             multipart.append(str.data(using: .utf8)!, withName: key)
                         }
@@ -405,14 +425,16 @@ public actor UploadManager<Model: JSONParseable> {
                 headers: headers,
                 interceptor: interceptorAdapter
             )
+            .validate(statusCode: 200..<300)
             .uploadProgress { [weak self] progress in
-                Task { await self?.onProgress(id: id, progress: progress.fractionCompleted) }
+                Task { await self?.onProgress(id: id, attempt: attempt, progress: progress.fractionCompleted) }
             }
             .response { [weak self] response in
-                Task { await self?.onComplete(id: id, response: response) }
+                Task { await self?.onComplete(id: id, attempt: attempt, response: response, started: started) }
             }
+            if !session.startRequestsImmediately { request.resume() }
             task.cryoResult = CryoResult(
-                request: request,
+                request: request, session: session, logging: logging,
                 interceptor: self.interceptor,
                 authenticationContext: authenticationContext
             )
@@ -432,52 +454,44 @@ public actor UploadManager<Model: JSONParseable> {
     /// 暂停任务
     /// - Parameter id: 任务ID
     public func pauseTask(id: UUID) {
-        if var task = tasks[id], task.state == .uploading {
+        if var task = tasks[id], task.state == .uploading || pendingQueue.contains(id) {
+            pendingQueue.removeAll { $0 == id }
             task.response?.suspend()
-            currentUploadingCount = max(0, currentUploadingCount - 1)
+            running.remove(id)
             task.state = .paused
             tasks[id] = task
             notifyTaskListUpdate()
             notifyProgressAndBatchState()
             notifySingleTaskUpdate(task: task)
-            Task { await checkAndStartNext() }
+            Task { self.checkAndStartNext() }
         }
     }
-    /// 启动任务
+    /// 恢复暂停的底层请求，失败或取消后重新创建上传。
     /// - Parameter id: 任务ID
     public func resumeTask(id: UUID) {
-        if var task = tasks[id], task.state == .paused {
-            if currentUploadingCount < maxConcurrentUploads {
-                task.response?.resume()
-                currentUploadingCount += 1
-                task.state = .uploading
-                tasks[id] = task
-                notifyTaskListUpdate()
-                notifyProgressAndBatchState()
-                notifySingleTaskUpdate(task: task)
-            } else {
-                if !pendingQueue.contains(id) {
-                    pendingQueue.append(id)
-                }
-                task.state = .idle
-                tasks[id] = task
-                notifyTaskListUpdate()
-                notifyProgressAndBatchState()
-                notifySingleTaskUpdate(task: task)
-            }
-        } else if let task = tasks[id], task.state == .cancelled {
-            startTask(id: id)
-        }
+        startTask(id: id)
+        notifyTaskListUpdate()
+        notifyProgressAndBatchState()
+        if let task = tasks[id] { notifySingleTaskUpdate(task: task) }
     }
-    
+
+    private func releaseTask(_ id: UUID) {
+        pendingQueue.removeAll { $0 == id }
+        attempts[id] = nil
+        tasks[id]?.response?.cancel()
+        if running.remove(id) != nil { Task { self.checkAndStartNext() } }
+    }
+
     /// 取消任务(可恢复)
     /// 取消的任务不会出现在未完成任务组中
     /// 可通过`cancelledTasks`方法获取已取消的任务组
     /// 通过`resumeTask`、`batchResume`将已取消任务重新加入队列并开始任务
     /// - Parameter id: 任务ID
     public func cancelTask(id: UUID) {
-        if var task = tasks[id], [.uploading, .paused, .idle].contains(task.state) {
-            task.response?.cancel()
+        if var task = tasks[id], [.uploading, .paused, .idle, .failed].contains(task.state) {
+            releaseTask(id)
+            task.response = nil
+            task.cryoResult = nil
             task.state = .cancelled
             tasks[id] = task
             notifyTaskListUpdate()
@@ -489,13 +503,8 @@ public actor UploadManager<Model: JSONParseable> {
     /// 删除任务(无法恢复)
     /// - Parameter id: 任务ID
     public func deleteTask(id: UUID) {
-        if let task = tasks[id], [.uploading, .paused, .idle].contains(task.state) {
-            task.response?.cancel()
-        }
+        releaseTask(id)
         tasks[id] = nil
-        if let idx = pendingQueue.firstIndex(of: id) {
-            pendingQueue.remove(at: idx)
-        }
         notifyTaskListUpdate()
         notifyProgressAndBatchState()
     }
@@ -528,7 +537,6 @@ public actor UploadManager<Model: JSONParseable> {
     /// 取消的任务不会出现在未完成任务组中
     /// 可通过`cancelledTasks`方法获取已取消的任务组
     /// 通过`resumeTask`、`batchResume`将已取消任务重新加入队列并开始任务
-    /// - Parameter id: 任务ID
     public func cancelAllTasks() {
         let ids = allTaskIDs()
         for id in ids { cancelTask(id: id) }
@@ -562,7 +570,6 @@ public actor UploadManager<Model: JSONParseable> {
     /// 取消的任务不会出现在未完成任务组中
     /// 可通过`cancelledTasks`方法获取已取消的任务组
     /// 通过`resumeTask`、`batchResume`将已取消任务重新加入队列并开始任务
-    /// - Parameter id: 任务ID
     public func cancelAllFailedTasks() {
         let ids = failedTasks().map { $0.id }
         for id in ids { cancelTask(id: id) }
@@ -578,17 +585,20 @@ public actor UploadManager<Model: JSONParseable> {
     }
     
     // MARK: - 上传进度与完成回调
-    private func onProgress(id: UUID, progress: Double) async {
-        guard var task = tasks[id] else { return }
+    private func onProgress(id: UUID, attempt: UUID, progress: Double) async {
+        guard attempts[id] == attempt, running.contains(id), var task = tasks[id] else { return }
         task.progress = progress
         tasks[id] = task
         notifyTaskListUpdate()
         notifyProgressAndBatchState()
         notifySingleTaskUpdate(task: task)
     }
-    private func onComplete(id: UUID, response: AFDataResponse<Data?>) async {
-        guard var task = tasks[id] else { return }
-        currentUploadingCount = max(0, currentUploadingCount - 1)
+    private func onComplete(id: UUID, attempt: UUID, response: AFDataResponse<Data?>, started: TimeInterval) async {
+        guard attempts[id] == attempt, var task = tasks[id] else { return }
+        attempts[id] = nil
+        pendingQueue.removeAll { $0 == id }
+        if let request = task.response { logging.write(request, started: started, data: response.data) }
+        running.remove(id)
 
         // 取消优先
         if let afError = response.error?.asAFError, afError.isExplicitlyCancelledError {
@@ -636,12 +646,12 @@ public actor UploadManager<Model: JSONParseable> {
         notifyTaskListUpdate()
         notifyProgressAndBatchState()
         notifySingleTaskUpdate(task: task)
-        await checkAndStartNext()
+        checkAndStartNext()
     }
     
     // MARK: - 调度与并发控制
-    private func checkAndStartNext() async {
-        while currentUploadingCount < maxConcurrentUploads, !pendingQueue.isEmpty {
+    private func checkAndStartNext() {
+        while running.count < maxConcurrentUploads, !pendingQueue.isEmpty {
             let nextId = pendingQueue.removeFirst()
             if let task = tasks[nextId], task.state == .idle {
                 startTask(id: nextId)

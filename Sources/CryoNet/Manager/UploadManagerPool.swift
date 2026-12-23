@@ -14,7 +14,10 @@ public actor UploadManagerPool {
     ///   - headers: HTTP头部
     ///   - maxConcurrentUploads: 最大并发上传数
     ///   - modelType: 必须传，保证泛型类型安全
-    ///  - tokenManager: 默认DefaultTokenManager()
+    ///   - interceptor: 首次创建时使用的请求拦截器。
+    ///   - tokenManager: 当前账号的凭证管理器，传入相同实例以合并并发刷新。
+    ///   - session: 首次创建时使用的会话，默认 Session.default。
+    ///   - logging: 首次创建时使用的日志配置，默认关闭。
     /// - Returns: 泛型 UploadManager<Model>
     public func manager<Model: JSONParseable>(
         for identifier: String,
@@ -24,7 +27,8 @@ public actor UploadManagerPool {
         maxConcurrentUploads: Int = 3,
         modelType: Model.Type,
         interceptor: DefaultInterceptor,
-        tokenManager: TokenManagerProtocol = DefaultTokenManager()
+        tokenManager: TokenManagerProtocol = DefaultTokenManager(),
+        session: Session = .default, logging: CryoLogConfiguration = .init()
     ) -> UploadManager<Model> {
         if let exist = managers[identifier] as? UploadManager<Model> {
             return exist
@@ -34,7 +38,8 @@ public actor UploadManagerPool {
             uploadURL: uploadURL,
             parameters: parameters,
             headers: headers,
-            maxConcurrentUploads: maxConcurrentUploads, interceptor: interceptor,tokenManager: tokenManager
+            maxConcurrentUploads: maxConcurrentUploads, interceptor: interceptor,
+            tokenManager: tokenManager, session: session, logging: logging
         )
         managers[identifier] = manager
         return manager

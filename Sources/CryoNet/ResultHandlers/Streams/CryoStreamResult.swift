@@ -15,344 +15,218 @@ import SwiftyJSON
 /// let stream = CryoStreamResult(request: dataStreamRequest)
 /// for try await data in stream.dataStream() { ... }
 /// ```
-@available(macOS 10.15, iOS 13, *)
 public class CryoStreamResult {
     /// 底层 Alamofire DataStreamRequest
     public let request: DataStreamRequest
 
-    /// 初始化方法
-    /// - Parameter request: Alamofire DataStreamRequest 实例
-    public init(request: DataStreamRequest) {
+    private let session: Session
+    private let consumers = RequestConsumers()
+    private let logging: CryoLogConfiguration
+    private let started = ProcessInfo.processInfo.systemUptime
+
+    /// 创建单次流结果。
+    /// - Parameters:
+    ///   - request: 已创建的 Alamofire 流请求。
+    ///   - session: 请求所属会话，保持至传输结束。
+    ///   - logging: 调试日志设置，默认关闭。
+    public init(request: DataStreamRequest, session: Session = .default, logging: CryoLogConfiguration = .init()) {
         self.request = request
+        self.session = session
+        self.logging = logging
+        if logging.level != .off { observe(logging) }
     }
 
-    /// 取消当前流式请求
-    public func cancel() {
-        request.cancel()
-    }
-}
+    /// 主动取消底层传输，影响当前请求的全部消费者。
+    public func cancel() { request.cancel() }
 
-// MARK: - 原始数据流
-
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 获取原始 Data 类型的异步流
-    ///
-    /// - Returns: AsyncThrowingStream<Data, Error>
-    func dataStream() -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
-            request.responseStream { stream in
-                switch stream.event {
-                case .stream(let result):
-                    if case .success(let data) = result {
-                        continuation.yield(data)
-                    }
-                case .complete(let completion):
-                    if let error = completion.error {
-                        continuation.finish(throwing: error)
-                    } else {
-                        continuation.finish()
-                    }
-                }
+    private func observe(_ config: CryoLogConfiguration) {
+        #if DEBUG
+        request.responseStream { [weak request, started] chunk in
+            if case .complete = chunk.event, let request {
+                config.write(request, started: started)
             }
         }
+        #endif
     }
-}
 
-// MARK: - JSON 对象流
+    /// 启用脱敏调试日志。仅 DEBUG 输出元数据，不记录原始数据块和 cURL。
+    /// - Returns: 当前流式请求。
+    @discardableResult
+    public func enableDebugLogging() -> Self {
+        if logging.level == .off {
+            var config = logging
+            config.level = .metadata
+            observe(config)
+        }
+        return self
+    }
 
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 获取 SwiftyJSON 的 JSON 对象流
-    ///
-    /// - Returns: AsyncThrowingStream<JSON, Error>
-    func jsonStream() -> AsyncThrowingStream<JSON, Error> {
-        AsyncThrowingStream { continuation in
-            request.responseStream { stream in
-                switch stream.event {
-                case .stream(let result):
-                    if case .success(let data) = result {
-                        let json = try JSON(data: data)
-                        continuation.yield(json)
-                    }
-                case .complete(let completion):
-                    if let error = completion.error {
-                        continuation.finish(throwing: error)
-                    } else {
-                        continuation.finish()
-                    }
+    /// 每个订阅独立分帧。最后一位消费者提前终止才取消共享请求。
+    private func stream<T>(_ format: StreamFrames.Format,
+                           transform: @escaping (Data, StreamFrames.Format) throws -> T) -> AsyncThrowingStream<T, Error> {
+        let frames = StreamFrames(format)
+        let queue = DispatchQueue(label: "CryoNet.stream.decoder")
+        return AsyncThrowingStream { [request, consumers, session] continuation in
+            consumers.acquire()
+            continuation.onTermination = { [weak request] reason in
+                guard let request else { return }
+                switch reason {
+                case .finished(nil): consumers.release(request, cancelled: false)
+                default: consumers.release(request, cancelled: true)
                 }
             }
-        }
-    }
-}
-
-// MARK: - JSONParseable 模型流
-
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 获取 JSONParseable 协议模型流
-    ///
-    /// - Parameter type: 目标模型类型（需实现 JSONParseable 协议）
-    /// - Returns: AsyncThrowingStream<T, Error>
-    func modelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
-        AsyncThrowingStream { continuation in
-            request.responseStream { stream in
-                switch stream.event {
-                case .stream(let result):
-                    if case .success(let data) = result {
-                        let json = try JSON(data: data)
-                        if let model = json.toModel(T.self) {
-                            continuation.yield(model)
-                        } else {
-                            let error = NSError(domain: "CryoStreamResult", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法将 JSON 转换为模型"])
-                            continuation.yield(with: .failure(error))
-                        }
-                    }
-                case .complete(let completion):
-                    if let error = completion.error {
-                        continuation.finish(throwing: error)
-                    } else {
-                        continuation.finish()
-                    }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Decodable 模型流
-
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 获取 Decodable 协议模型流
-    ///
-    /// - Parameters:
-    ///   - type: Decodable 模型类型
-    ///   - decoder: 解码器，默认 JSONDecoder
-    /// - Returns: AsyncThrowingStream<T, Error>
-    func decodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
-        AsyncThrowingStream { continuation in
-            request.responseStream { stream in
-                switch stream.event {
-                case .stream(let result):
-                    if case .success(let data) = result {
-                        do {
-                            let model = try decoder.decode(T.self, from: data)
-                            continuation.yield(model)
-                        } catch {
-                            if let str = String(data: data, encoding: .utf8) {
-                                let decodingError = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "解码失败: \(str)"))
-                                continuation.yield(with: .failure(decodingError))
-                            } else {
-                                continuation.yield(with: .failure(error))
-                            }
-                        }
-                    }
-                case .complete(let completion):
-                    if let error = completion.error {
-                        continuation.finish(throwing: error)
-                    } else {
-                        continuation.finish()
-                    }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - 行分隔 Decodable 流
-
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 获取按行分隔的 Decodable 模型流（如 OpenAI 等接口格式）
-    ///
-    /// - Parameters:
-    ///   - type: Decodable 模型类型
-    ///   - decoder: 解码器，默认 JSONDecoder
-    /// - Returns: AsyncThrowingStream<T, Error>
-    func lineDelimitedDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
-        AsyncThrowingStream { continuation in
-            var buffer = Data()
-            request.responseStream { stream in
-                switch stream.event {
-                case .stream(let result):
-                    if case .success(let data) = result {
-                        buffer.append(data)
-                        while let range = buffer.firstRange(of: [0x0A]) { // \n
-                            let chunk = buffer.prefix(upTo: range.lowerBound)
-                            buffer.removeSubrange(..<range.upperBound)
-                            guard !chunk.isEmpty else { continue }
-                            do {
-                                let model = try decoder.decode(T.self, from: chunk)
-                                continuation.yield(model)
-                            } catch {
-                                if let str = String(data: chunk, encoding: .utf8) {
-                                    let decodingError = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "解码失败: \(str)"))
-                                    continuation.yield(with: .failure(decodingError))
-                                } else {
-                                    continuation.yield(with: .failure(error))
-                                }
-                            }
-                        }
-                    }
-                case .complete(let completion):
-                    // 处理剩余 buffer
-                    if !buffer.isEmpty {
-                        do {
-                            let model = try decoder.decode(T.self, from: buffer)
-                            continuation.yield(model)
-                        } catch { /* 忽略最后解码错误 */ }
-                    }
-                    if let error = completion.error {
-                        continuation.finish(throwing: error)
-                    } else {
-                        continuation.finish()
-                    }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - SSE 事件流
-
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 获取 SSE（Server-Sent Events）事件字符串流
-    ///
-    /// - Returns: AsyncThrowingStream<String, Error>
-    func sseStream() -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            var buffer = ""
-            request.responseStream { stream in
-                switch stream.event {
-                case .stream(let result):
-                    if case .success(let data) = result,
-                       let text = String(data: data, encoding: .utf8) {
-                        buffer += text
-                        while let range = buffer.range(of: "\n\n") {
-                            let event = String(buffer[..<range.lowerBound])
-                            buffer = String(buffer[range.upperBound...])
-                            if let eventData = Self.extractSSEData(from: event) {
-                                continuation.yield(eventData)
-                            }
-                        }
-                    }
-                case .complete(let completion):
-                    // 处理剩余数据
-                    if !buffer.isEmpty, let eventData = Self.extractSSEData(from: buffer) {
-                        continuation.yield(eventData)
-                    }
-                    if let error = completion.error {
-                        continuation.finish(throwing: error)
-                    } else {
-                        continuation.finish()
-                    }
-                }
-            }
-        }
-    }
-
-    /// 将 SSE 事件流转换为 JSONParseable 模型流
-    ///
-    /// - Parameter type: JSONParseable 类型
-    /// - Returns: AsyncThrowingStream<T, Error>
-    func sseModelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
-        AsyncThrowingStream { continuation in
-            Task {
+            request.responseStream(on: queue) { [weak request, session] chunk in
+                _ = session
+                guard let request, !frames.finished else { return }
                 do {
-                    for try await event in sseStream() {
-                        let json = JSON(parseJSON: event)
-                        if let model = json.toModel(T.self) {
-                            continuation.yield(model)
-                        } else {
-                            let error = NSError(domain: "CryoStreamResult", code: -2, userInfo: [NSLocalizedDescriptionKey: "无法将 SSE 数据转换为模型"])
-                            continuation.yield(with: .failure(error))
-                        }
+                    if let status = request.response?.statusCode, !(200..<300).contains(status),
+                       case .stream = chunk.event { return }
+                    let data: Data?
+                    switch chunk.event {
+                    case .stream(.success(let bytes)): data = bytes
+                    case .complete(let completion):
+                        if let error = completion.error { throw error }
+                        data = nil
                     }
-                    continuation.finish()
+                    try frames.consume(data, mime: request.response?.mimeType) { bytes, mode in
+                        continuation.yield(try transform(bytes, mode))
+                    }
+                    if data == nil {
+                        frames.finished = true
+                        continuation.finish()
+                    }
                 } catch {
+                    frames.finished = true
                     continuation.finish(throwing: error)
                 }
             }
         }
     }
 
-    /// 将 SSE 事件流转换为 Decodable 模型流
-    ///
-    /// - Parameters:
-    ///   - type: Decodable 类型
-    ///   - decoder: 解码器，默认 JSONDecoder
-    /// - Returns: AsyncThrowingStream<T, Error>
-    func sseDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
-        AsyncThrowingStream { continuation in
-            Task {
-                do {
-                    for try await event in sseStream() {
-                        guard let data = event.data(using: .utf8) else {
-                            let err = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "SSE 事件无法转换为 UTF-8 数据"))
-                            continuation.yield(with: .failure(err))
-                            continue
-                        }
-                        do {
-                            let model = try decoder.decode(T.self, from: data)
-                            continuation.yield(model)
-                        } catch {
-                            continuation.yield(with: .failure(error))
-                        }
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-        }
+    /// 返回原始网络块，无消息边界保证。
+    public func dataStream() -> AsyncThrowingStream<Data, Error> {
+        stream(.raw) { bytes, _ in bytes }
     }
 
-    /// 私有：提取 SSE 事件中的 data 内容
-    ///
-    /// - Parameter event: SSE 事件字符串
-    /// - Returns: data 行内容，如果没有则返回 nil
-    private static func extractSSEData(from event: String) -> String? {
-        let lines = event.split(separator: "\n")
-        for line in lines {
-            if line.starts(with: "data: ") {
-                return String(line.dropFirst(6))
+    /// 根据 Content-Type 解码 SSE、完整 JSON 或逐行 JSON。
+    public func jsonStream() -> AsyncThrowingStream<JSON, Error> {
+        stream(.auto) { bytes, _ in try JSON(data: bytes) }
+    }
+
+    /// 按响应格式分帧，并转换为指定的 JSONParseable 类型。
+    public func modelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+        stream(.auto) { bytes, _ in try Self.model(type, bytes) }
+    }
+
+    private static func model<T: JSONParseable>(_ type: T.Type, _ data: Data) throws -> T {
+        guard let model = try JSON(data: data).toModel(type) else {
+            throw CryoFailure(kind: .decoding, message: "流式消息无法转换为模型")
+        }
+        return model
+    }
+
+    /// 解码 SSE、完整 JSON 或逐行 JSON。未知类型按逐行 JSON 处理。
+    public func decodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
+        stream(.auto) { bytes, _ in try decoder.decode(type, from: bytes) }
+    }
+
+    /// 强制按 LF 或 CRLF 分隔 JSON，正常结束时解析末尾无换行的记录。
+    public func lineDelimitedDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
+        stream(.lines) { bytes, _ in try decoder.decode(type, from: bytes) }
+    }
+
+    /// 消费单次 SSE 响应。忽略心跳，合并多行 data，丢弃未结束的事件块。
+    /// - Returns: 按服务器顺序交付的消息文本流。超限或网络失败时抛出错误。
+    /// - Note: 需要事件类型、游标与自动重连时使用 ``SSEClient``。
+    public func sseStream() -> AsyncThrowingStream<String, Error> {
+        stream(.sse) { bytes, _ in String(decoding: bytes, as: UTF8.self) }
+    }
+
+    /// 将每个完整 SSE 事件的 data 转换为模型。
+    /// - Parameter type: 目标模型类型。
+    /// - Returns: 单次订阅的模型流，转换失败时终止。
+    public func sseModelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+        stream(.sse) { bytes, _ in try Self.model(type, bytes) }
+    }
+
+    /// 使用 JSONDecoder 解析每条完整 SSE 消息。
+    /// - Parameters:
+    ///   - type: 目标模型类型。
+    ///   - decoder: 解码器，默认使用新的 JSONDecoder。
+    /// - Returns: 单次订阅的模型流，解码失败时终止。
+    public func sseDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
+        stream(.sse) { bytes, _ in try decoder.decode(type, from: bytes) }
+    }
+
+    /// 收到数据后根据实际 MIME 类型选择分帧方式。
+    public func autoDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
+        decodableStream(type, decoder: decoder)
+    }
+
+    /// 收到数据后根据实际 MIME 类型选择分帧方式。
+    public func autoModelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+        modelStream(type)
+    }
+
+    /// 返回完整 SSE 文本、JSON 记录或未识别格式的原始数据块。
+    public func asStreamDataItems() -> AsyncThrowingStream<StreamDataItem, Error> {
+        stream(.items) { data, format in
+            switch format {
+            case .sse: return .sseEvent(String(decoding: data, as: UTF8.self))
+            case .raw: return .data(data)
+            default: return .json(try JSON(data: data))
             }
         }
-        return nil
     }
 }
 
-// MARK: - 自动格式判定流
+/// 仅由单个订阅的串行队列访问。JSON 文档与 NDJSON 行的缓冲上限为 16 MiB。
+private final class StreamFrames: @unchecked Sendable {
+    enum Format { case raw, auto, items, sse, lines, document }
+    private var mode: Format
+    private var parser = SSEParser()
+    private var buffer = Data()
+    var finished = false
 
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 根据 Content-Type 自动判定并返回合适的 Decodable 流
-    ///
-    /// - Parameters:
-    ///   - type: Decodable 类型
-    ///   - decoder: 解码器
-    /// - Returns: AsyncThrowingStream<T, Error>
-    func autoDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
-        if let contentType = request.response?.headers.value(for: "Content-Type"),
-           contentType.contains("text/event-stream") {
-            return sseDecodableStream(type, decoder: decoder)
+    init(_ mode: Format) { self.mode = mode }
+
+    func consume(_ bytes: Data?, mime: String?, emit: (Data, Format) throws -> Void) throws {
+        if mode == .auto || mode == .items {
+            let type = mime?.lowercased() ?? ""
+            if type == "text/event-stream" { mode = .sse }
+            else if type == "application/json" || type.hasSuffix("+json") { mode = .document }
+            else if type.contains("ndjson") || type.contains("jsonl") || mode == .auto { mode = .lines }
+            else { mode = .raw }
         }
-        return lineDelimitedDecodableStream(type, decoder: decoder)
+        switch mode {
+        case .sse:
+            guard let bytes else { return }
+            for item in parser.consume(bytes) {
+                switch item {
+                case .event(let message): try emit(Data(message.data.utf8), mode)
+                case .overflow: throw CryoFailure(kind: .decoding, message: "SSE 行或事件超过字节上限")
+                default: break
+                }
+            }
+        case .lines, .document:
+            guard let bytes else { return try flush(emit) }
+            for byte in bytes {
+                if mode == .lines && byte == 10 { try flush(emit) }
+                else {
+                    guard buffer.count < 16 * 1024 * 1024 else {
+                        throw CryoFailure(kind: .decoding, message: "JSON 记录超过 16 MiB")
+                    }
+                    buffer.append(byte)
+                }
+            }
+        case .raw: if let bytes { try emit(bytes, mode) }
+        default: break
+        }
     }
 
-    /// 根据 Content-Type 自动判定并返回合适的 JSONParseable 流
-    ///
-    /// - Parameter type: JSONParseable 类型
-    /// - Returns: AsyncThrowingStream<T, Error>
-    func autoModelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
-        if let contentType = request.response?.headers.value(for: "Content-Type"),
-           contentType.contains("text/event-stream") {
-            return sseModelStream(type)
-        }
-        return modelStream(type)
+    private func flush(_ emit: (Data, Format) throws -> Void) throws {
+        defer { buffer.removeAll(keepingCapacity: true) }
+        if buffer.contains(where: { ![9, 10, 13, 32].contains($0) }) { try emit(buffer, mode) }
     }
 }
 
@@ -366,6 +240,7 @@ public enum StreamDataItem {
     case json(JSON)
     case model(any JSONParseable)
     case decodable(any Decodable)
+    /// 单个完整 SSE 消息的 data 文本，多行用 LF 连接。
     case sseEvent(String)
     case error(Error)
 
@@ -401,191 +276,85 @@ public enum StreamDataItem {
     }
 }
 
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 通用流式数据项流，自动按内容类型判断封装
-    ///
-    /// - Returns: AsyncThrowingStream<StreamDataItem, Error>
-    func asStreamDataItems() -> AsyncThrowingStream<StreamDataItem, Error> {
-        AsyncThrowingStream { continuation in
-            Task {
-                do {
-                    // 优先处理 SSE
-                    if let contentType = request.response?.headers.value(for: "Content-Type"),
-                       contentType.contains("text/event-stream") {
-                        for try await event in sseStream() {
-                            continuation.yield(.sseEvent(event))
-                        }
-                        continuation.finish()
-                        return
-                    }
-                    // 普通数据流
-                    for try await data in dataStream() {
-                        if let json = try? JSON(data: data) {
-                            continuation.yield(.json(json))
-                        } else if let string = String(data: data, encoding: .utf8) {
-                            continuation.yield(.sseEvent(string))
-                        } else {
-                            continuation.yield(.data(data))
-                        }
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.yield(.error(error))
-                    continuation.finish(throwing: error)
-                }
-            }
-        }
-    }
-}
-
-// MARK: - 调试日志
-
-@available(macOS 10.15, iOS 13, *)
-public extension CryoStreamResult {
-    /// 启用调试日志（仅 Debug 编译下打印 cURL 及数据块信息）
-    ///
-    /// - Returns: Self
-    func enableDebugLogging() -> Self {
-        #if DEBUG
-        request
-            .cURLDescription { description in
-                print("🚀 流式请求 cURL:\n\(description)")
-            }
-            .responseStream { stream in
-                switch stream.event {
-                case .stream(let result):
-                    switch result {
-                    case .success(let data):
-                        if let string = String(data: data, encoding: .utf8) {
-                            print("📥 收到数据块: \(string)")
-                        } else {
-                            print("📥 收到二进制数据: \(data.count) 字节")
-                        }
-                    }
-                case .complete(let completion):
-                    if let error = completion.error {
-                        print("❌ 流式请求完成错误: \(error)")
-                    } else {
-                        print("✅ 流式请求成功完成")
-                    }
-                }
-            }
-        #endif
-        return self
-    }
-}
-
 // MARK: - 控制管理
 
 /// CryoStreamController
 ///
 /// 用于管理和控制流式请求的控制器，支持随时启动、停止流消费任务。
 /// 提供多种流回调启动方式：Data、JSON、Decodable、SSE 事件
-@available(macOS 10.15, iOS 13, *)
 public final class CryoStreamController {
     /// 关联的 CryoStreamResult
     public let streamResult: CryoStreamResult
-    /// 当前流消费的任务对象
-    private var task: Task<Void, Never>? = nil
-    /// 当前控制器是否处于活跃状态
-    private(set) public var isActive: Bool = false
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var generation = UUID()
 
-    /// 初始化
-    ///
-    /// - Parameter streamResult: CryoStreamResult 实例
-    public init(streamResult: CryoStreamResult) {
-        self.streamResult = streamResult
+    /// 当前是否有消费任务。并发调用启动方法只保留第一个订阅。
+    public var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return task != nil
     }
 
-    /// 启动原始 Data 流消费
-    ///
-    /// - Parameter onData: 消费闭包，返回 false 可提前结束流
+    /// 初始化控制器。
+    /// - Parameter streamResult: 控制器消费的单次请求。
+    public init(streamResult: CryoStreamResult) { self.streamResult = streamResult }
+
+    deinit { task?.cancel() }
+
+    /// 启动原始数据消费，回调返回 false 时停止消费。
     public func startDataStream(onData: @escaping (Data) -> Bool) {
-        stop()
-        isActive = true
-        task = Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                for try await data in self.streamResult.dataStream() {
-                    if !onData(data) { break }
-                    if Task.isCancelled { break }
-                }
-            } catch {
-                print("Error in dataStream: \(error)")
-            }
-            self.isActive = false
-        }
+        start({ $0.dataStream() }, receive: onData)
     }
 
-    /// 启动 JSON 流消费
-    ///
-    /// - Parameter onJSON: 消费闭包，返回 false 可提前结束流
+    /// 启动 JSON 消费，回调返回 false 时停止消费。
     public func startJSONStream(onJSON: @escaping (JSON) -> Bool) {
-        stop()
-        isActive = true
-        task = Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                for try await json in self.streamResult.jsonStream() {
-                    if !onJSON(json) { break }
-                    if Task.isCancelled { break }
-                }
-            } catch {
-                print("Error in jsonStream: \(error)")
-            }
-            self.isActive = false
-        }
+        start({ $0.jsonStream() }, receive: onJSON)
     }
 
-    /// 启动 Decodable 流消费
-    ///
-    /// - Parameters:
-    ///   - type: Decodable 类型
-    ///   - onModel: 消费闭包
+    /// 启动模型消费，回调返回 false 时停止消费。
     public func startDecodableStream<T: Decodable>(_ type: T.Type, onModel: @escaping (T) -> Bool) {
-        stop()
-        isActive = true
-        task = Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                for try await item in self.streamResult.decodableStream(type) {
-                    if !onModel(item) { break }
-                    if Task.isCancelled { break }
-                }
-            } catch {
-                print("Error in decodableStream: \(error)")
-            }
-            self.isActive = false
-        }
+        start({ $0.decodableStream(type) }, receive: onModel)
     }
 
-    /// 启动 SSE 事件字符串流消费
-    ///
-    /// - Parameter onEvent: 消费闭包
+    /// 启动单次 SSE 消费，没有自动重连。
+    /// - Parameter onEvent: 每次接收一个完整事件的 data，返回 false 停止消费。
     public func startSSEStream(onEvent: @escaping (String) -> Bool) {
-        stop()
-        isActive = true
+        start({ $0.sseStream() }, receive: onEvent)
+    }
+
+    private func start<T>(_ makeStream: (CryoStreamResult) -> AsyncThrowingStream<T, Error>,
+                          receive: @escaping (T) -> Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard task == nil else { return }
+        let id = UUID()
+        generation = id
+        let stream = makeStream(streamResult)
         task = Task { [weak self] in
-            guard let self = self else { return }
+            defer { self?.finished(id) }
             do {
-                for try await event in self.streamResult.sseStream() {
-                    if !onEvent(event) { break }
-                    if Task.isCancelled { break }
+                for try await item in stream {
+                    if Task.isCancelled || !receive(item) { break }
                 }
             } catch {
-                print("Error in sseStream: \(error)")
+                // 需要处理传输或解码错误时使用对应的 AsyncThrowingStream。
             }
-            self.isActive = false
         }
     }
 
-    /// 停止流式请求（可随时调用，支持多线程安全）
+    private func finished(_ id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        if id == generation { task = nil }
+    }
+
+    /// 停止当前订阅，最后一位消费者离开时取消网络请求。
     public func stop() {
-        guard isActive else { return }
-        isActive = false
-        streamResult.cancel()
-        task?.cancel()
+        lock.lock()
+        let current = task
         task = nil
+        lock.unlock()
+        current?.cancel()
     }
 }

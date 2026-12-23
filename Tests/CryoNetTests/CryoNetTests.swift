@@ -13,8 +13,76 @@ private final class FailureObservingInterceptor: DefaultInterceptor, @unchecked 
     }
 }
 
-@available(iOS 13, macOS 10.15, *)
+private final class ResponseStub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json"])!
+        let body = url.path == "/list" ? #"[{"id":42}]"# : #"{"id":42}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 final class CryoNetTests: XCTestCase {
+    private struct Item: Codable, JSONParseable, Sendable {
+        let id: Int
+    }
+
+    private func stubSession() -> Session {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ResponseStub.self]
+        return Session(configuration: config)
+    }
+
+    func testAllInterceptCallbacksAllowSuccessOnly() {
+        let session = stubSession()
+        let done = expectation(description: "八种拦截回调都能省略 failure")
+        done.expectedFulfillmentCount = 8
+        func check(_ id: Int?) {
+            XCTAssertEqual(id, 42)
+            done.fulfill()
+        }
+        func result(_ path: String) -> CryoResult {
+            CryoResult(request: session.request("https://example.invalid/" + path),
+                       interceptor: DefaultInterceptor())
+        }
+        result("item").interceptModel(type: Item.self) { check($0.id) }
+        result("item").interceptModelCompleteData(type: Item.self) { check($0.id) }
+        result("item").interceptJSON { check($0["id"].int) }
+        result("list").interceptModelArray(type: Item.self) { check($0.first?.id) }
+        result("item").interceptJSONModel(type: Item.self) { check($0.id) }
+        result("list").interceptJSONModelArray(type: Item.self) { check($0.first?.id) }
+        result("item").interceptJSONModel(parser: { $0["id"].int }) { check($0) }
+        result("list").interceptJSONModelArray(parser: { $0["id"].int }) { check($0.first) }
+        withExtendedLifetime(session) { wait(for: [done], timeout: 3) }
+    }
+
+    func testInterceptFailuresWithAndWithoutLocalCallback() {
+        let session = stubSession()
+        let global = expectation(description: "省略局部回调时全局仍收到业务错误")
+        let local = expectation(description: "未配置拦截器时收到结构化错误")
+        let interceptor = DefaultInterceptor(isSuccess: { _ in false }, handleFailure: { failure, _ in
+            XCTAssertEqual(failure.kind, .business)
+            global.fulfill()
+        })
+        CryoResult(request: session.request("https://example.invalid/item"), interceptor: interceptor)
+            .interceptModel(type: Item.self) { _ in XCTFail("不应成功") }
+        CryoResult(request: session.request("https://example.invalid/item"))
+            .interceptJSONModel(type: Item.self) { _ in
+                XCTFail("不应成功")
+            } failure: { failure in
+                XCTAssertEqual(failure.kind, .interceptorMissing)
+                local.fulfill()
+            }
+        withExtendedLifetime(session) { wait(for: [global, local], timeout: 3) }
+    }
+
 
     func testRequestModelDefaultOvertimeIsZero() {
         let model = RequestModel(path: "/ping")

@@ -89,7 +89,7 @@ public struct CryoFailure: LocalizedError, @unchecked Sendable {
 }
 
 extension CryoFailure {
-    /// 将旧错误封装为统一失败信息。
+    /// 将底层错误封装为统一失败信息。
     /// - Parameters:
     ///   - error: 需要封装的原始错误。
     ///   - response: 当前 HTTP 响应。
@@ -147,7 +147,7 @@ extension CryoFailure {
         )
     }
 
-    /// 从旧 `NSError` 字段推断统一失败类别。
+    /// 从 `NSError` 字段推断统一失败类别。
     private static func inferKind(
         nsError: NSError,
         statusCode: Int?,
@@ -169,8 +169,6 @@ extension CryoFailure {
             return .decoding
         case "CancellationError":
             return .cancelled
-        case "InterceptorError":
-            return .interceptorMissing
         default:
             return .unknown
         }
