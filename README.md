@@ -14,6 +14,120 @@
 
 Swift 5.10+，iOS 17+、macOS 14+、tvOS 17+ 或 watchOS 10+。
 
+## 从安装到显示第一条数据
+
+在 Xcode 选择 File → Add Package Dependencies，输入 `https://github.com/snoux/CryoNet.git`，选择 Exact Version 2.0.0，将 CryoNet 产品添加到 App target。Swift Package 项目也可以使用上方的依赖声明。
+
+下面的例子可以在 iOS 17 模拟器运行。先在 Mac 终端启动只监听本机的示例接口，测试结束按 Control-C 停止。
+
+```sh
+demo=$(mktemp -d)
+printf '%s' '{"code":200,"data":{"total":100,"list":[{"id":1,"name":"第一场直播"}]}}' > "$demo/lives.json"
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$demo"
+```
+
+把下面代码放入新 SwiftUI 工程的 ContentView.swift，保留工程自动生成的 App 入口。真机的 127.0.0.1 指向手机自身，接入实际服务时请换成对应 HTTPS 地址与路径。
+
+```swift
+import SwiftUI
+import CryoNet
+
+struct LiveModel: Codable, Identifiable, Sendable {
+    let id: Int
+    let name: String
+}
+
+@MainActor
+struct ContentView: View {
+    @State private var lives: [LiveModel] = []
+    @State private var errorText: String?
+
+    private static let api = CryoNet { config in
+        config.baseURL = "http://127.0.0.1:8765"
+        config.interceptor = DefaultInterceptor(
+            extractData: { json, _ in Result { try json["data"].rawData() } },
+            isSuccess: { json in json["code"].int == 200 }
+        )
+    }
+
+    var body: some View {
+        List {
+            if let errorText { Text(errorText) }
+            ForEach(lives) { live in Text(live.name) }
+        }
+        .task {
+            let endpoint = RequestModel(path: "/lives.json", method: .get)
+            do {
+                lives = try await Self.api.request(endpoint)
+                    .interceptModelArrayAsync(LiveModel.self, keyPath: "list")
+            } catch is CancellationError {
+                return
+            } catch let failure as CryoFailure {
+                errorText = failure.message
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+}
+```
+
+运行后列表显示「第一场直播」。这里显式指定了 GET，`RequestModel` 的默认方法是 POST。把 keyPath 从 `"list"` 改为 `"missing"` 可以看到解析错误。使用 `responseModelAsync` 等直接读取原文的方法时，无需配置拦截器。
+
+## extractData 到底返回什么
+
+以这个分页响应为例，HTTP 状态来自响应头，JSON 里的 code 是服务端自己定义的业务码。
+
+```json
+{"code":200,"data":{"total":100,"list":[]}}
+```
+
+1. HTTP 校验通过后，`isSuccess` 收到完整 JSON。这里约定 code 为 200 代表业务成功。失败时直接进入错误处理，不调用 extractData。
+2. `extractData` 的第一个参数 `json` 是可按字段访问的完整 JSON，第二个参数 `originalData` 是这段响应体的原始字节。两个参数对应同一份内容。Swift 的 `Data` 表示字节，服务端名为 `data` 的字段可以叫 result、payload 或其他名字。
+3. 返回值 `Result<Data, Error>` 有两种情况。`.success(bytes)` 把这些字节交给后续解析，`.failure(error)` 停止解析并报告失败。示例中的 `Result { try json["data"].rawData() }` 将 data 对象重新编码为表示 `{"total":100,"list":[]}` 的字节，抛错时自动得到 failure。没有包装层时省略 extractData 或返回 `.success(originalData)`。
+4. 局部 `keyPath: "list"` 在上一步的对象里选出 `[]`，此时写 `"data.list"` 会重复进入 data。最后 `LiveModel.self` 指定数组元素类型，返回值是 `[LiveModel]`。取总数可用 `interceptModelAsync(Int.self, keyPath: "total")`。同一服务端的接口可共用提取规则，分别选择列表、总数或整个分页对象。
+
+### 按返回内容选择方法
+
+下表中回调方法加上 Async 即为异步方法，例如 `interceptDataAsync(keyPath: "list")`。每次调用 `api.request` 会新建请求，同一结果可注册多个解析回调。
+
+| 回调方法 | 业务校验 | 成功时读取的内容 |
+| --- | --- | --- |
+| `responseData`、`responseJSON`、`responseModel`、`responseModelArray` | 跳过 | 完整响应体，仍执行请求适配和 HTTP 校验 |
+| `interceptModelCompleteData`、不带 keyPath 的 `interceptJSON` | 执行 | 完整包装，跳过 extractData |
+| `interceptData`、`interceptModel`、`interceptModelArray` | 执行 | extractData 结果，可用 keyPath 选取局部 |
+| `interceptJSON(keyPath:)` | 执行 | 显式传 nil 取整个业务结果，传路径取节点 |
+| 旧 `interceptJSONModel`、`interceptJSONModelArray` | 执行 | 业务结果，JSONParseable 或 parser 转换。原 keyPath 按单个字面字段名读取，数组方法对非数组仍返回空数组 |
+| 旧 `responseJSONModel`、`responseJSONModelArray` | 跳过 | 在完整响应上使用旧版 SwiftyJSON 字段选择 |
+
+新路径按点分段，`list.0.name` 表示第一项的 name。字段缺失、下标越界、类型不符均通过 `CryoFailure.kind == .decoding` 报告。空数组有效，JSON null 可用 JSON 或可选类型读取。选中的字符串编码为含引号的 JSON 字节。字面字段名包含点时，请先读取 JSON 再用下标访问。若业务根节点本身是字符串或数字，提取时可用 `JSONSerialization.data(withJSONObject: json["data"].object, options: .fragmentsAllowed)` 保留合法 JSON 编码。
+
+## 同一客户端访问不同接口
+
+以下配置分别定义四个请求，不会改变其他请求的规则。
+
+```swift
+import CryoNet
+
+let login = RequestModel(path: "/login", tokenPolicy: .disabled)
+let raw = RequestModel(path: "/health", method: .get, interception: .disabled)
+let rules = ResponseConfig(
+    extractData: { json, _ in Result { try json["result"].rawData() } },
+    isSuccess: { $0["ok"].bool == true }
+)
+let special = RequestModel(path: "/special", method: .get, interception: .response(rules))
+let external = RequestModel(
+    path: "https://other.example.org/items", applyBasicURL: false, method: .get,
+    interception: .custom(DefaultInterceptor(responseConfig: rules))
+)
+```
+
+- 默认 `.inherit` 使用客户端拦截器。在 request 或 streamRequest 显式传入非空的 interceptor 参数时优先于模型策略，传 nil 仍按模型配置。请求级选择不改变凭证隔离规则。
+- 登录接口的 `tokenPolicy: .disabled` 跳过自动请求适配、刷新和会话失效处理，保留响应校验与普通失败回调。`interception: .disabled` 同时关闭响应拦截，改用 response 系列。此时调用 intercept 系列会报告 interceptorMissing。
+- `.response(rules)` 只覆盖成功判断、提取和错误字段规则。同源时保留 useSession 的凭证、失效码、专属通知与全局失败回调。`.custom` 替换整个拦截器，不自动合并全局错误回调。同源且未禁用鉴权时，自定义适配器能访问客户端 Token。
+- `applyBasicURL: false` 仅表示使用完整 URL。协议、主机、有效端口必须全部一致才算同源。跨源或 baseURL 为空时不继承 basicHeaders、业务 Token 或自动会话失效。显式第三方适配器只得到空的 Token 管理器。第三方 401 不会触发原会话刷新或退出。普通请求、单次流和 SSE 拒绝跨源重定向。同源重定向可通过 Session 的 redirectHandler 配置。请求已安装重定向处理器，请勿再次调用底层 request.redirect(using:)。
+- 同源时单次 headers 覆盖同名 basicHeaders，之后自动鉴权可能改写 Authorization。禁用鉴权会移除基础 Authorization，其他同源基础头仍会保留。显式传入的 headers、参数、自定义代码及底层 Session 的 Cookie、默认头和拦截器由调用者管理。不同认证环境请使用隔离的 Session，避免在这些位置写入全局密钥。上传下载管理器独立配置，不读取 RequestModel。
+
 ## 主要功能
 
 - [登录会话](#登录会话)（共享与独立实例、钥匙串、SwiftUI、UIKit、异步观察）
@@ -240,24 +354,7 @@ SSE 握手失败和下载错误最多读取 64 KiB 正文。单次 `streamReques
 - 全局 `handleFailure` 不会吞掉当前请求的局部失败回调。
 - 详细变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
-## 安装
-
-通过 Swift Package Manager：
-
-```swift
-https://github.com/snoux/CryoNet.git
-```
-
-备用地址
-```swift
-https://gitee.com/snoux/CryoNet.git
-```
-
-依赖：
-- Alamofire `>= 5.10.2`
-- SwiftyJSON `>= 5.0.2`
-
-## 快速开始
+## 进阶示例
 
 ### 1) 初始化
 
@@ -490,7 +587,7 @@ cryoNet.request(API.newsList)
 - `isSuccess` 默认值：未配置时默认返回 `true`（即业务层默认成功）。
 - `extractFailureReason` 调用时机：HTTP 2xx 且 `isSuccess == false` 时调用。配置 `useSession` 后也会用于非 2xx 的 JSON 正文。
 - `extractFailureReason` 默认逻辑：尝试 `message/msg/error/reason/detail`，取不到使用兜底文案。
-- 拦截器优先级：`request(..., interceptor:)` 传入的请求级拦截器优先；未传时回退到 `CryoNetConfiguration.interceptor`。
+- 拦截器优先级：`request(..., interceptor:)` 传入的请求级拦截器优先；未传时按 RequestModel.interception 选择，默认继承客户端。
 - 未配置拦截器时：所有 `intercept***` 系列接口直接失败，提示使用 `response***` 系列接口。
 
 ### 默认 HTTP 错误映射
@@ -558,7 +655,7 @@ let interceptor = DefaultInterceptor(
 - `.interceptorMissing`：未配置拦截器却调用 `intercept***`。
 - `.unknown`：其他未归类错误。
 
-四个接口的适用场景：
+未传 keyPath 时，以下四个接口的适用场景如下。
 
 | API | 成功时解析的数据 | 典型用途 |
 | --- | --- | --- |

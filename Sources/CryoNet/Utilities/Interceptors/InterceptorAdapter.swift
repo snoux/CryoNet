@@ -73,7 +73,10 @@ public struct ResponseConfig: ResponseStructureConfig, @unchecked Sendable {
     
     /// 初始化响应配置
     /// - Parameters:
-    ///   - extractData: 可选的自定义数据提取闭包，返回提取的数据或错误。如果为 nil 则使用默认逻辑
+    ///   - extractData: 仅在 HTTP 和业务成功后选择业务数据。json 是完整 JSON，originalData 是同一响应的原始字节。
+    ///     输入 `{"code":200,"data":{"list":[]}}` 时，`Result { try json["data"].rawData() }` 成功输出
+    ///     表示 `{"list":[]}` 的 Data。随后按 keyPath 选节点，最后才解码模型。
+    ///     省略闭包等于返回 .success(originalData)，.failure(error) 会终止解析。完整响应方法不调用此闭包。
     ///   - isSuccess: 可选的自定义成功判断闭包，返回是否成功。如果为 nil 则使用默认逻辑
     ///   - extractFailureReason: 可选的业务错误信息提取闭包，绑定 CryoSession 后也用于非 2xx 的 JSON 错误正文。
     ///   - extractBusinessCode: 可选的业务错误码提取闭包，默认读取 `code` 字段。
@@ -137,7 +140,7 @@ public struct ResponseConfig: ResponseStructureConfig, @unchecked Sendable {
         isSuccessHandler(json)
     }
     
-    /// 从 JSON 提取数据
+    /// 执行初始化时配置的业务提取闭包，未配置时返回完整响应字节。
     public func extractData(from json: JSON, originalData: Data) -> Result<Data, Error> {
         extractDataHandler(json, originalData)
     }
@@ -207,7 +210,7 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
     public let authenticationSession: AuthenticationSessionManaging?
 
     /// 便捷初始化时配置的全局失败处理闭包。
-    private let failureHandler: (@Sendable (CryoFailure, URLRequest?) -> Void)?
+    let failureHandler: (@Sendable (CryoFailure, URLRequest?) -> Void)?
 
     /// 初始化，支持自定义响应结构
     /// - Parameters:
@@ -632,6 +635,7 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
     private let tokenManager: TokenManagerProtocol
     private let authenticationSession: AuthenticationSessionManaging?
     private let authenticationContext: RequestAuthenticationContext?
+    private let expectedOrigin: HTTPOrigin?
     private let isRefreshRequest = TokenRefreshCoordinator.isRefreshing
 
     /// 初始化适配器
@@ -640,12 +644,15 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
     ///   - tokenManager: tokenManager
     ///   - authenticationSession: 可选认证会话状态管理器。
     ///   - authenticationContext: 用于保存请求首次适配时会话 revision 的上下文。
+    ///   - expectedOrigin: 限定适配后的目标源，拒绝编码器或适配器意外改写至其他服务。
     init(
         interceptor: RequestInterceptorProtocol? = nil,
         tokenManager: TokenManagerProtocol? = nil,
         authenticationSession: AuthenticationSessionManaging? = nil,
-        authenticationContext: RequestAuthenticationContext? = nil
+        authenticationContext: RequestAuthenticationContext? = nil,
+        expectedOrigin: HTTPOrigin? = nil
     ) {
+        self.expectedOrigin = expectedOrigin
         self.interceptor = interceptor
         self.tokenManager = tokenManager ?? DefaultTokenManager()
         self.authenticationSession = authenticationSession
@@ -667,6 +674,10 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
                     completion(.failure(URLError(.cancelled)))
                     return
                 }
+            }
+            if let expectedOrigin, HTTPOrigin(adapted.url) != expectedOrigin {
+                completion(.failure(URLError(.badURL)))
+                return
             }
             completion(.success(adapted))
         }

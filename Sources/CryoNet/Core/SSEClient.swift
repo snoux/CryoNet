@@ -35,7 +35,8 @@ public extension CryoNet {
         lastEventID: String? = nil
     ) -> SSEClient {
         let config = getConfiguration()
-        var merged = mergeHeaders(headers, config: config)
+        let trusted = HTTPOrigin.matches(config.baseURL, config.baseURL + path)
+        var merged = trusted ? mergeHeaders(headers, config: config) : HTTPHeaders(headers)
         merged.update(.accept("text/event-stream"))
         merged.update(name: "Cache-Control", value: "no-cache")
         merged.remove(name: "Last-Event-ID")
@@ -43,7 +44,7 @@ public extension CryoNet {
                          timeout: timeout.isFinite && timeout > 0 ? timeout : config.defaultTimeout,
                          autoReconnect: autoReconnect, session: session ?? config.session,
                          configuration: configuration, lastEventID: lastEventID, logging: config.logging,
-                         interceptor: interceptor ?? config.interceptor, tokens: config.tokenManager)
+                         interceptor: trusted ? (interceptor ?? config.interceptor) : nil, tokens: trusted ? config.tokenManager : DefaultTokenManager())
     }
 }
 
@@ -213,6 +214,7 @@ public final class SSEClient {
                 let adapted = await interceptor?.interceptRequest(input, tokenManager: tokens) ?? input
                 let current = await authentication?.snapshot()
                 guard !Task.isCancelled, self?.accepts(current) == true else { return }
+                guard HTTPOrigin(adapted.url) == HTTPOrigin(input.url) else { throw URLError(.badURL) }
                 self?.open(adapted)
             } catch {
                 self?.finish(.failed(.wrapping(error, response: nil, responseData: nil)))
@@ -239,7 +241,7 @@ public final class SSEClient {
         let decoder = SSEDecoder(SSEParser(lastID: lastEventID, configuration: configuration))
         let queue = DispatchQueue(label: "CryoNet.SSE.decoder", qos: .userInitiated)
         let started = ProcessInfo.processInfo.systemUptime
-        let stream = session.streamRequest(input)
+        let stream = session.streamRequest(input).redirect(using: OriginRedirect(upstream: session.redirectHandler))
         request = stream
         stream.onHTTPResponse(on: .main) { [weak self, weak stream] response, disposition in
             MainActor.assumeIsolated {

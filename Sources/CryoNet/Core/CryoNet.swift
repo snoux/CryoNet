@@ -25,7 +25,7 @@ import SwiftyJSON
 /// ```
 ///
 /// - Note:
-///   - 配置后，所有通过 `CryoNet` 实例发送的请求都将默认拼接 `baseURL` 和 `basicHeaders`。
+///   - 仅同源请求继承 basicHeaders。完整 URL 通过 applyBasicURL: false 传入，跨源默认不继承自动鉴权。
 ///   - `TokenManagerProtocol` 和 `RequestInterceptorProtocol` 允许您实现自定义的认证和请求处理逻辑。
 ///
 /// - SeeAlso: ``CryoNet``, ``TokenManagerProtocol``, ``RequestInterceptorProtocol``
@@ -317,8 +317,8 @@ public extension CryoNet {
     /// - Parameters:
     ///   - model: 包含请求路径、HTTP 方法、编码方式和超时设置的 ``RequestModel`` 实例。
     ///   - parameters: 可选的请求参数字典，将根据 `model.encoding` 进行编码。默认为 `nil`。
-    ///   - headers: 可选的额外 HTTP 请求头数组，将与 ``CryoNetConfiguration`` 中的基础请求头合并。默认为空数组。
-    ///   - interceptor: 可选的自定义请求拦截器，如果提供，将覆盖 ``CryoNetConfiguration`` 中的默认拦截器。默认为 `nil`。
+    ///   - headers: 显式请求头，同源时覆盖同名基础头。跨源仍发送显式值，请勿手动传入其他服务的凭证。
+    ///   - interceptor: 非空时优先于模型策略，否则按模型策略选择。不能覆盖 tokenPolicy 或跨源隔离。
     ///
     /// - Returns: 一个 ``CryoResult`` 实例，用于链式调用处理请求响应。
     ///
@@ -356,40 +356,25 @@ public extension CryoNet {
     ) -> CryoResult {
         let config = self.getConfiguration()
         let fullURL = model.fullURL(with: config.baseURL)
-        let mergedHeaders = mergeHeaders(headers, config: config)
-        let userInterceptor = interceptor ?? config.interceptor
-        let authenticationSession =
-            (userInterceptor as? AuthenticationSessionProviding)?.authenticationSession
-        let authenticationContext = authenticationSession == nil
-            ? nil
-            : RequestAuthenticationContext()
+        let policy = RequestPolicy(model, config: config, headers: headers, override: interceptor)
         let timeout = model.overtime > 0 ? model.overtime : config.defaultTimeout
-        var adapter: InterceptorAdapter? = nil
-        if let _ = userInterceptor{
-            adapter = InterceptorAdapter(
-                interceptor: userInterceptor,
-                tokenManager: config.tokenManager,
-                authenticationSession: authenticationSession,
-                authenticationContext: authenticationContext
-            )
-        }
-        
         let request = config.session.request(
             fullURL,
             method: model.method,
             parameters: parameters,
             encoding: model.encoding.getEncoding(),
-            headers: mergedHeaders,
-            interceptor: adapter
+            headers: policy.headers,
+            interceptor: policy.adapter
         ) { $0.timeoutInterval = timeout }
+        .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
         .validate()
         
         if !config.session.startRequestsImmediately { request.resume() }
         return CryoResult(
             request: request,
             session: config.session, logging: config.logging,
-            interceptor: userInterceptor,
-            authenticationContext: authenticationContext
+            interceptor: policy.response,
+            authenticationContext: policy.context
         )
     }
 }
@@ -413,8 +398,7 @@ public extension CryoNet {
     ) -> CryoStreamResult {
         let config = getConfiguration()
         let fullURL = model.fullURL(with: config.baseURL)
-        let mergedHeaders = mergeHeaders(headers, config: config)
-        let userInterceptor = interceptor ?? config.interceptor
+        let policy = RequestPolicy(model, config: config, headers: headers, override: interceptor)
         let timeout = model.overtime > 0 ? model.overtime : config.defaultTimeout
         let requestURL: String = {
             guard model.method == .get, let parameters, !parameters.isEmpty,
@@ -426,23 +410,13 @@ public extension CryoNet {
             return components.url?.absoluteString ?? fullURL
         }()
 
-        // 构造适配器（如果有自定义拦截器）
-        var adapter: InterceptorAdapter? = nil
-        if let userInterceptor = userInterceptor {
-            adapter = InterceptorAdapter(
-                interceptor: userInterceptor,
-                tokenManager: config.tokenManager,
-                authenticationSession: (userInterceptor as? AuthenticationSessionProviding)?.authenticationSession
-            )
-        }
-        
         // 构造流式请求
         let request = config.session.streamRequest(
             requestURL,
             method: model.method,
-            headers: mergedHeaders,
+            headers: policy.headers,
             automaticallyCancelOnStreamError: false,
-            interceptor: adapter
+            interceptor: policy.adapter
         ) { request in
             request.timeoutInterval = timeout
             guard model.method != .get, let parameters else { return }
@@ -452,6 +426,7 @@ public extension CryoNet {
         }
         
         
+        request.redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
         request.validate(statusCode: 200..<300)
         if !config.session.startRequestsImmediately { request.resume() }
         return CryoStreamResult(request: request, session: config.session, logging: config.logging)

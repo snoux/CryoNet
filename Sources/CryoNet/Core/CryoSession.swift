@@ -256,6 +256,16 @@ final class SessionInterceptor: DefaultInterceptor, @unchecked Sendable {
         super.init(responseConfig: responseConfig, authenticationSession: session, handleFailure: handleFailure)
     }
 
+    /// 为单次请求派生响应规则。匿名请求仅复用普通错误处理，不绑定会话。
+    func configured(rules: ResponseStructureConfig?, authenticated: Bool) -> DefaultInterceptor {
+        guard authenticated else {
+            return DefaultInterceptor(responseConfig: rules ?? responseConfig, handleFailure: failureHandler)
+        }
+        guard let rules else { return self }
+        return SessionInterceptor(session: session, responseConfig: rules, businessCodes: businessCodes,
+                                  statusCodes: statusCodes, onExpired: onExpired, handleFailure: failureHandler)
+    }
+
     /// 只提取错误字段，不对非成功 HTTP 响应执行成功判定或数据转换。
     override func handleHTTPStatusCode(_ statusCode: Int, data: Data? = nil,
                                        underlyingError: Error? = nil) -> Error? {

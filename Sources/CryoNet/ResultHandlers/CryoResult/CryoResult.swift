@@ -241,7 +241,7 @@ extension CryoResult {
     ///   - transformErrorMessage: 为转换错误生成对外文案。
     ///   - success: 转换成功回调。
     ///   - failure: 当前请求的可选局部失败回调。
-    private func handleInterceptedResponse<T>(
+    func handleInterceptedResponse<T>(
         completeData: Bool,
         transform: @escaping (Data) throws -> T,
         transformErrorMessage: @escaping (Error) -> String,

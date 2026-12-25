@@ -22,7 +22,7 @@ import Alamofire
 ///   - 支持自定义 CryoParameterEncoder，便于特殊接口适配。
 ///
 /// - SeeAlso: ``CryoParameterEncoder``, ``CryoNet/request(_:parameters:headers:interceptor:)``
-public struct RequestModel {
+public struct RequestModel: Sendable {
     /// api 接口路径（如 "/user/info"）
     var path: String
     
@@ -41,6 +41,11 @@ public struct RequestModel {
     /// 接口说明（用于文档、调试等）
     var explain: String = ""
     
+    /// 单个接口的拦截策略。调用 request 时显式传入的非空 interceptor 优先。
+    public var interception: RequestInterception
+    /// 单个接口是否继承自动鉴权，独立于业务响应解析。
+    public var tokenPolicy: RequestTokenPolicy
+
     /// 初始化
     /// - Parameters:
     ///   - path: API 路径
@@ -49,13 +54,17 @@ public struct RequestModel {
     ///   - encoding: 参数编码方式
     ///   - overtime: 超时时间（秒）
     ///   - explain: 接口说明
+    ///   - interception: 默认继承全局配置。可禁用、替换整个拦截器或仅替换响应规则。
+    ///   - tokenPolicy: 默认允许同源自动鉴权。登录接口传 .disabled 可保留业务解析并跳过自动鉴权。
     public init(
         path: String,
         applyBasicURL: Bool = true,
         method: HTTPMethod = .post,
         encoding: CryoParameterEncoder = .jsonDefault,
         overtime: Double = 0,
-        explain: String = ""
+        explain: String = "",
+        interception: RequestInterception = .inherit,
+        tokenPolicy: RequestTokenPolicy = .automatic
     ) {
         self.path = path
         self.applyBasicURL = applyBasicURL
@@ -63,6 +72,8 @@ public struct RequestModel {
         self.encoding = encoding
         self.overtime = overtime
         self.explain = explain
+        self.interception = interception
+        self.tokenPolicy = tokenPolicy
     }
     
     /// 获取完整 URL（自动拼接 baseURL 或原样返回）
@@ -88,6 +99,8 @@ extension RequestModel {
     ///   - method: HTTP 方法
     ///   - overtime: 超时时间（默认 1 小时）
     ///   - explain: 说明
+    ///   - interception: 默认继承客户端的请求适配。流式数据不会自动执行 JSON 提取。
+    ///   - tokenPolicy: 传入 .disabled 跳过自动鉴权和会话失效。
     /// - Returns: RequestModel 实例
     ///
     /// ### 使用示例
@@ -99,7 +112,9 @@ extension RequestModel {
         applyBasicURL: Bool = true,
         method: HTTPMethod = .get,
         overtime: Double = 60 * 60, // 默认1小时超时
-        explain: String = ""
+        explain: String = "",
+        interception: RequestInterception = .inherit,
+        tokenPolicy: RequestTokenPolicy = .automatic
     ) -> RequestModel {
         return RequestModel(
             path: path,
@@ -114,7 +129,9 @@ extension RequestModel {
                 return request
             },
             overtime: overtime,
-            explain: explain
+            explain: explain,
+            interception: interception,
+            tokenPolicy: tokenPolicy
         )
     }
 }

@@ -277,9 +277,10 @@ public extension JSON {
     /// ```
     /// - Note: 若JSON为null或不存在，则返回原始Data。
     /// - Parameters:
-    ///   - json: 目标JSON
-    ///   - originalData: 原始数据
-    /// - Returns: 提取后的Data，或原始Data，或失败
+    ///   - json: 已选中的业务节点，例如完整响应中的 json["data"]。
+    ///   - originalData: 传入 extractData 的完整响应字节，仅供缺失或空节点回退。
+    /// - Returns: 对象和数组返回 JSON 字节，标量按旧规则返回文本字节（字符串不带引号）。
+    ///   缺失或 null 返回原始响应。需要严格选择字段时用 interceptData(keyPath:)。
     static func extractDataFromJSON(_ json: SwiftyJSON.JSON, originalData: Data) -> Result<Data, Error> {
         if !json.exists() || json.type == .null {
             return .success(originalData)
@@ -315,13 +316,13 @@ public extension JSON {
     /// ### 使用示例
     /// ```swift
     /// let user = json.toModel(User.self)
-    /// let user = json.toModel(User.self, keyPath: "data.user")
+    /// let user = json["data"].toModel(User.self, keyPath: "user")
     /// ```
     /// - Note: 若 keyPath 无效或数据不符合模型，返回 nil。
     /// - SeeAlso: `toModelArray(_:keyPath:)`
     /// - Parameters:
     ///   - type: 目标模型类型
-    ///   - keyPath: JSON 中的键路径，默认 nil（根路径）
+    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点
     /// - Returns: 转换后的模型，失败返回 nil
     func toModel<T: JSONParseable>(_ type: T.Type, keyPath: String? = nil) -> T? {
         let targetJSON: JSON
@@ -345,7 +346,7 @@ public extension JSON {
     /// - Note: 仅当JSON为数组类型时有效。
     /// - Parameters:
     ///   - type: 目标模型类型
-    ///   - keyPath: JSON 中的键路径，默认 nil（根路径）
+    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点
     /// - Returns: 转换后的模型数组
     func toModelArray<T: JSONParseable>(_ type: T.Type, keyPath: String? = nil) -> [T] {
         let targetJSON: JSON
@@ -386,7 +387,7 @@ public extension JSON {
     /// let users = json.toModelArray { json in User(json: json) }
     /// ```
     /// - Parameters:
-    ///   - keyPath: JSON中的键路径，默认 nil（根路径）
+    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点
     ///   - parser: 自定义解析闭包
     /// - Returns: 转换后的模型数组
     func toModelArray<T>(keyPath: String? = nil, parser: (JSON) -> T?) -> [T] {

@@ -20,7 +20,7 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - type: 模型类型，需实现 JSONParseable 协议
-    ///   - keyPath: 可选，JSON路径，若为 nil 则用整个 JSON
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号），若为 nil 则用整个 JSON
     ///   - success: 成功回调，返回模型
     ///   - failed: 失败回调，返回 CryoError
     /// - Returns: CryoResult
@@ -90,7 +90,7 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - type: 模型类型，需实现 JSONParseable 协议
-    ///   - keyPath: 可选，JSON路径
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     ///   - success: 成功回调，返回模型数组
     ///   - failed: 失败回调
     /// - Returns: CryoResult
@@ -113,7 +113,7 @@ public extension CryoResult {
     /// 响应为 SwiftyJSON 对象，并用自定义闭包解析为模型数组
     ///
     /// - Parameters:
-    ///   - keyPath: 可选，JSON路径
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     ///   - parser: 自定义解析闭包
     ///   - success: 成功回调
     ///   - failed: 失败回调
@@ -151,7 +151,7 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - type: 模型类型，需实现 `JSONParseable` 和 `Sendable`。
-    ///   - keyPath: 可选 JSON 路径；为 `nil` 时使用当前响应数据。
+    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 interceptJSON(keyPath:)。
     ///   - success: 模型解析成功回调。
     ///   - failure: 当前请求的统一失败回调；全局 `handleFailure` 会先执行。
     /// - Returns: 当前 `CryoResult`，可继续链式调用。
@@ -211,7 +211,7 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - type: 数组元素类型，需实现 `JSONParseable` 和 `Sendable`。
-    ///   - keyPath: 可选 JSON 路径；为 `nil` 时使用当前响应数据。
+    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 interceptJSON(keyPath:)。
     ///   - success: 模型数组解析成功回调。
     ///   - failure: 当前请求的统一失败回调；全局 `handleFailure` 会先执行。
     /// - Returns: 当前 `CryoResult`，可继续链式调用。
@@ -232,7 +232,7 @@ public extension CryoResult {
     /// 从拦截器获取 SwiftyJSON 对象，使用自定义闭包转换为数组并返回统一失败信息。
     ///
     /// - Parameters:
-    ///   - keyPath: 可选 JSON 路径；为 `nil` 时使用当前响应数据。
+    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 interceptJSON(keyPath:)。
     ///   - parser: 将单个 JSON 元素转换为模型的自定义闭包。
     ///   - success: 模型数组解析成功回调。
     ///   - failure: 当前请求的统一失败回调；全局 `handleFailure` 会先执行。
@@ -317,7 +317,7 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - type: 模型类型
-    ///   - keyPath: 可选，JSON路径
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     /// - Throws: 转换失败时抛出异常
     /// - Returns: 解码后的模型
     func responseJSONModelAsync<T: JSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
@@ -362,7 +362,7 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - type: 模型类型
-    ///   - keyPath: 可选，JSON路径
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     /// - Returns: 模型数组
     func responseJSONModelArrayAsync<T: JSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
         let json = try await responseJSONAsync()
@@ -372,7 +372,7 @@ public extension CryoResult {
     /// await 方式，SwiftyJSON -> 模型数组，支持自定义闭包
     ///
     /// - Parameters:
-    ///   - keyPath: 可选，JSON路径
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     ///   - parser: 自定义解析闭包
     /// - Returns: 模型数组
     func responseJSONModelArrayAsync<T>(keyPath: String? = nil, parser: @escaping (JSON) -> T?) async throws -> [T] {
@@ -384,7 +384,7 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - type: 模型类型
-    ///   - keyPath: 可选，JSON路径
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
     /// - Returns: 模型
     func interceptJSONModelAsync<T: JSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
@@ -417,7 +417,7 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - type: 模型类型
-    ///   - keyPath: 可选，JSON路径
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
     /// - Returns: 模型数组
     func interceptJSONModelArrayAsync<T: JSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
@@ -433,7 +433,7 @@ public extension CryoResult {
     /// await 方式，拦截器+SwiftyJSON+自定义闭包 -> 模型数组
     ///
     /// - Parameters:
-    ///   - keyPath: 可选，JSON路径
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     ///   - parser: 自定义解析闭包
     /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
     /// - Returns: 模型数组

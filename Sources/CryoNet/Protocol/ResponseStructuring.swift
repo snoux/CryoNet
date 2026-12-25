@@ -18,7 +18,15 @@ public protocol ResponseStructureConfig: Sendable {
     ///   - 仅用于业务层成功判断，不负责网络层成功判断。
     func isSuccess(json: JSON) -> Bool
 
-    /// 从 JSON 提取数据并转换为 Data（可重写）
+    /// 指定业务模型解析的起点。HTTP 与业务校验成功后调用，先于单次请求的 keyPath。
+    ///
+    /// 例如完整响应为 `{"code":200,"data":{"list":[]}}`，返回 data 对象编码后的
+    /// `.success(bytes)` 时，bytes 表示 `{"list":[]}`，后续路径应写 `list`。
+    /// - Parameters:
+    ///   - json: 从完整响应体解析出的根 JSON，可访问 code 和 data 等同级字段。
+    ///   - originalData: 完整响应体的原始字节，未经过字段选择或重新编码。
+    /// - Returns: .success 输出供局部选择和解码的字节。默认返回原字节。
+    ///   .failure 终止解析并进入失败处理。完整响应接口跳过此步骤。
     func extractData(from json: JSON, originalData: Data) -> Result<Data, Error>
 
     /// 业务失败时从响应中提取错误原因（可选）。
