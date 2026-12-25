@@ -58,7 +58,6 @@ final class LifecycleStub: URLProtocol {
     }
 }
 
-@available(tvOS 13, *)
 final class NetworkLifecycleTests: XCTestCase {
     private let base = "https://example.invalid"
     private struct Payload: JSONParseable, Codable, Sendable { let value: Int }

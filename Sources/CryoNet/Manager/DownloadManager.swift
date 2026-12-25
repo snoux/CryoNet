@@ -847,20 +847,18 @@ public actor DownloadManager {
     private static func saveToAlbumIfNeeded(fileURL: URL) async {
         let category = mimeTypeForURL(fileURL).category
         guard category == .image || category == .video else { return }
-        if #available(iOS 14, *) {
-            let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-            switch status {
-            case .authorized:
-                performSaveToAlbum(fileURL: fileURL, isVideo: category == .video)
-            case .notDetermined:
-                PHPhotoLibrary.requestAuthorization(for: .addOnly) { newStatus in
-                    if newStatus == .authorized {
-                        performSaveToAlbum(fileURL: fileURL, isVideo: category == .video)
-                    }
+        let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        switch status {
+        case .authorized:
+            performSaveToAlbum(fileURL: fileURL, isVideo: category == .video)
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { newStatus in
+                if newStatus == .authorized {
+                    performSaveToAlbum(fileURL: fileURL, isVideo: category == .video)
                 }
-            default:
-                break
             }
+        default:
+            break
         }
     }
     private static func performSaveToAlbum(fileURL: URL, isVideo: Bool) {

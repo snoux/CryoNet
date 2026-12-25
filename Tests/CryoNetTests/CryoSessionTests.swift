@@ -21,7 +21,6 @@ private final class TestStore: SessionTokenStoring, @unchecked Sendable {
     }
 }
 
-@available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
 final class CryoSessionTests: XCTestCase {
     private func client(_ session: CryoSession, codes: Set<Int> = []) -> CryoNet {
         let config = URLSessionConfiguration.ephemeral
@@ -167,4 +166,80 @@ final class CryoSessionTests: XCTestCase {
         XCTAssertFalse(session.isLoggedIn)
         XCTAssertEqual(stream.state, .failed)
     }
+
+    @MainActor func testIndependentObserversAndRelease() throws {
+        let session = CryoSession()
+        XCTAssertTrue(CryoSession.shared === CryoSession.shared)
+        XCTAssertFalse(CryoSession.shared === session)
+        var a = [Bool](), b = [Bool](), legacy = [Bool]()
+        session.onLoginChange = { legacy.append($0) }
+        let first = session.observeLoginState { a.append($0) }
+        var second: CryoSessionObservation? = session.observeLoginState(deliverCurrent: false) { b.append($0) }
+        XCTAssertNotNil(second)
+        try session.login(token: "one")
+        first.cancel()
+        first.cancel()
+        try session.login(token: "two")
+        second = nil
+        try session.logout()
+        XCTAssertEqual(a, [false, true])
+        XCTAssertEqual(b, [true, true])
+        XCTAssertEqual(legacy, [true, true, false])
+    }
+
+    @MainActor func testIndependentStreamsAndFinish() async throws {
+        var session: CryoSession? = CryoSession()
+        var first = session!.loginStates.makeAsyncIterator()
+        var second = session!.loginStates.makeAsyncIterator()
+        let initial = await first.next()
+        XCTAssertEqual(initial, false)
+        try session?.login(token: "one")
+        let loggedIn = await first.next()
+        let latest = await second.next()
+        XCTAssertEqual(loggedIn, true)
+        XCTAssertEqual(latest, true)
+        session = nil
+        let finished = await first.next()
+        XCTAssertNil(finished)
+    }
+
+    @MainActor func testCancellingOneStreamLeavesOthersActive() async throws {
+        let session = CryoSession()
+        var remaining = session.loginStates.makeAsyncIterator()
+        let first = session.loginStates
+        let consumer = Task {
+            for await _ in first {}
+        }
+        consumer.cancel()
+        await consumer.value
+        try session.login(token: "one")
+        let value = await remaining.next()
+        XCTAssertEqual(value, true)
+    }
+
+    @MainActor func testReentrantLogoutStopsStaleDelivery() throws {
+        let session = CryoSession()
+        var states = [Bool]()
+        let first = session.observeLoginState { if $0 { try? session.logout() } }
+        let second = session.observeLoginState { states.append($0) }
+        try session.login(token: "one")
+        XCTAssertEqual(states.last, false)
+        XCTAssertFalse(session.isLoggedIn)
+        withExtendedLifetime((first, second)) {}
+    }
+
+    @MainActor func testComputedViewModelStateTracksSession() async throws {
+        let model = Model()
+        let changed = expectation(description: "nested login state")
+        withObservationTracking { _ = model.isLoggedIn } onChange: { changed.fulfill() }
+        try model.session.login(token: "one")
+        await fulfillment(of: [changed], timeout: 1)
+        XCTAssertTrue(model.isLoggedIn)
+    }
+}
+
+@MainActor @Observable
+private final class Model {
+    let session = CryoSession()
+    var isLoggedIn: Bool { session.isLoggedIn }
 }

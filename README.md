@@ -10,57 +10,137 @@
 .package(url: "https://github.com/snoux/CryoNet.git", exact: "2.0.0")
 ```
 
+## 系统要求
+
+Swift 5.10+，iOS 17+、macOS 14+、tvOS 17+ 或 watchOS 10+。
+
 ## 主要功能
+
+- [登录会话](#登录会话)（共享与独立实例、钥匙串、SwiftUI、UIKit、异步观察）
 
 - 统一请求配置（`baseURL`、默认 `headers`、超时、token、拦截器）
 - 统一响应处理（`Data` / `JSON` / `Decodable` / `JSONParseable`）
 - 提供独立的批量上传与下载管理器（并发、队列、状态回调）
 - 支持单次流式响应与前台 SSE 实时订阅（自动重连、鉴权刷新、事件续传）
 
-## SwiftUI 登录会话（可选，iOS 17+）
+## 登录会话
 
-App 在主线程创建并长期持有一个 `Services`，根视图用 `RootView().environment(services.session)` 注入同一实例。登录成功后调用 `try services.didLogin(token: token)`，退出调用 `try services.logout()`。视图直接读取登录状态。
+`CryoSession` 在主执行器上维护登录状态。只需创建一份会话，页面和网络客户端使用同一实例。未调用 `useSession` 时继续使用原有网络配置。
+
+### 快速使用共享会话
+
+```swift
+import CryoNet
+
+@MainActor
+func makeClient() -> CryoNet {
+    CryoNet {
+        $0.baseURL = "https://api.example.com"
+        $0.useSession(.shared)
+    }
+}
+
+@MainActor
+func didLogin(token: String) throws {
+    try CryoSession.shared.login(token: token)
+}
+
+@MainActor
+func signOut() throws {
+    try CryoSession.shared.logout()
+}
+```
+
+`CryoSession.shared` 只保存在内存中，没有默认刷新器。纯 Swift 代码可在主执行器直接读 `isLoggedIn`，用 `await session.getToken()` 读取原始凭证。需要持久化、刷新或账号隔离时，改为创建独立实例。
+
+### SwiftUI 与全局 AppViewModel
+
+已有全局模型时，直接从模型读取会话的计算属性。此示例不使用共享会话，也不额外保存登录布尔值。
 
 ```swift
 import CryoNet
 import SwiftUI
 
-@available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
-@MainActor
-final class Services {
+@MainActor @Observable
+final class AppViewModel {
+    static let shared = AppViewModel()
     let session: CryoSession
     let api: CryoNet
+    var isLoggedIn: Bool { session.isLoggedIn }
 
-    init() {
-        let session = CryoSession(store: KeychainTokenStore(service: "com.example.app.production"))
+    private init() {
+        let store = KeychainTokenStore(service: "com.example.app.production")
+        let session = CryoSession(store: store)
         self.session = session
         api = CryoNet {
             $0.baseURL = "https://api.example.com"
             $0.useSession(session)
         }
     }
-
-    func didLogin(token: String) throws { try session.login(token: token) }
-    func logout() throws { try session.logout() }
 }
 
-@available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+@MainActor
 struct RootView: View {
-    @Environment(CryoSession.self) private var session
+    private let app = AppViewModel.shared
 
     var body: some View {
-        Text(session.isLoggedIn ? "已登录" : "请登录")
+        Text(app.isLoggedIn ? "已登录" : "请登录")
     }
 }
 ```
 
-- 省略 `store` 时只存内存。钥匙串按 service 和 account（默认 session-token）区分环境，保存单个原始 Bearer Token。初始化同步恢复，恢复成功仅代表本地有凭证。读取失败可检查 `storageError`，解锁后调用 `try session.restore()`。写入或删除失败保留上次成功的会话，App 应展示错误并重试。
-- 用 `session.onLoginChange` 在主线程协调云信、推送和 SSE。设置时不会回放，启动时先读取一次 `isLoggedIn`。切换账号也会通知 true，刷新不通知。避免闭包强引用持有者，切换时取消旧订阅并清理旧账号数据。
-- `useSession` 会设置 tokenManager 和 interceptor，仅在可信 API 客户端启用。已有自定义拦截器可继续按原方式使用。刷新接口使用独立客户端，示例为 `CryoSession(store: store) { old in try await authAPI.refresh(old) }`。返回新 Token 会持久化并最多重试一次。临时失败请抛错，原请求仍报告 401，登录保留。直接调用 `refreshToken()` 失败只返回 nil。
-- HTTP 或 SSE 的 401 在没有刷新器、刷新明确返回 nil 或重试后仍被拒绝时，按请求版本与被拒凭证退出。并发刷新合并，旧登录的迟到结果失效。403 不退出。业务错误需用 `useSession(session, responseConfig: config, expiredBusinessCodes: [10001])` 显式配置成功条件、错误码提取和失效码。请按服务端约定替换示例值。会话变化以观察或回调为准。
-- 仅启用以上会话需要 iOS 17、macOS 14、tvOS 17 或 watchOS 10。其他网络接口的系统要求不变。
+登录后调用 `try AppViewModel.shared.session.login(token: token)`，退出时调用 `try AppViewModel.shared.session.logout()`。SwiftUI 会跟踪视图读取的状态。也可用 `.environment(app.session)` 注入同一个实例，在子视图用 `@Environment(CryoSession.self)` 读取。
 
-> 2.0.0 在 GitHub 标为预发布，SwiftPM 仍按普通 2.0.0 解析。同名标签已更新。若 Package.resolved 仍锁定旧提交 `72910e9`，请对照 Release 核实完整提交。存在旧版本指纹冲突时可在核实后直接指定新 revision，保留 SwiftPM 安全检查。
+### UIKit 与纯 Swift 回调
+
+```swift
+import CryoNet
+import UIKit
+
+@MainActor
+final class AccountViewController: UIViewController {
+    private var observation: CryoSessionObservation?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        observation = CryoSession.shared.observeLoginState { [weak self] loggedIn in
+            self?.title = loggedIn ? "账户" : "登录"
+        }
+    }
+}
+```
+
+每个监听者保留自己的订阅。订阅默认同步返回当前状态，传入 `deliverCurrent: false` 可跳过首次回调。调用 `observation?.cancel()` 或释放订阅停止监听。切换账号也发送 true，刷新同一凭证不通知。已有的单一 `onLoginChange` 回调仍可使用，设置时不回放。
+
+### 异步监听
+
+```swift
+@MainActor
+func monitor(_ session: CryoSession) -> Task<Void, Never> {
+    Task {
+        for await loggedIn in session.loginStates {
+            print(loggedIn)
+        }
+    }
+}
+```
+
+保存返回的任务，需要停止时调用 `cancel()`。每个流独立缓存最新状态，慢消费者可能跳过中间变化。需要逐次处理时使用回调订阅。
+
+### 钥匙串、刷新与失效
+
+- `KeychainTokenStore` 保存一个原始 Bearer Token，按 service 和 account（默认 `session-token`）区分账号和环境。也可实现 `SessionTokenStoring` 提供自定义存储。
+- 创建会话时同步恢复。恢复只表示本地有凭证。读取失败可检查 `storageError`，解锁后调用 `try session.restore()`。写入、删除失败时会抛错并保留上次成功的会话。
+- 需要刷新时，把上例的初始化替换为 `CryoSession(store: store) { old in try await authAPI.refresh(old) }`。其中 `authAPI` 是自有的独立刷新客户端。返回新 Token 会更新存储。临时失败请抛错以保留登录，明确失效时返回 nil。
+- HTTP 和 SSE 的 401 可合并并发刷新，最多重试一次。没有刷新器、明确失效或重试仍收到 401 时，按请求版本与凭证校验后退出。403 不触发退出。手动调用 `refreshToken()` 失败返回 nil。
+- 业务失效码可用 `useSession(session, responseConfig: config, expiredBusinessCodes: [10001])` 设置。通过 `ResponseConfig` 提供成功条件和业务码提取逻辑。仅业务判定失败且命中配置时退出。
+
+### 从 1.x 迁移登录态
+
+1. 将部署版本调整到上方系统要求。旧系统可继续使用 [1.0.4 文档](https://github.com/snoux/CryoNet/blob/1.0.4/README.md)。
+2. 选择共享或独立会话。已有钥匙串条目使用相同 service、account 和原始 Token 格式时可复用。其他存储可实现上述协议，或读出旧 Token 后用 `try session.login(token: token)` 导入，成功后再清理旧值。
+3. 用 `useSession` 替换原来的 tokenManager 和 interceptor 配置。迁移自定义响应规则及失败回调。若需保留专用拦截器，可继续使用原协议，避免再调用 `useSession` 覆盖它。
+4. 将页面登录判断改为读取同一会话的 `isLoggedIn`，移除重复维护的布尔值和重复退出逻辑。已有自定义异步失效处理可通过 `failure.authenticationRevision` 调用 `try session.invalidate(ifCurrent: revision)`。
 
 ## 统一失败模型与全局处理入口
 
@@ -101,6 +181,8 @@ struct RootView: View {
 ```
 
 ### 升级迁移
+
+登录状态与凭证迁移详见[登录会话](#登录会话)。
 
 - `intercept***` 的字符串回调已移除。将 `failed: { message in print(message) }` 改为 `failure: { failure in print(failure.message) }`。只处理成功时可省略 `failure`。直接调用 `response***` 仍使用 `failed: (CryoError) -> Void`。
 - 使用 `successCode`、`successDataKey` 或自定义字段名的旧版 `DefaultInterceptor` 初始化器已移除。请用 `isSuccess`、`extractData` 和 `extractFailureReason` 闭包指定业务规则。
@@ -913,7 +995,7 @@ let downloads = DownloadManager(
 
 ## 前台实时消息（SSEClient）
 
-将已配置的 `CryoNet` 实例传入，按账号持有一个订阅。App 在进入前台时调用 `activate()`，进入后台时调用 `deactivate()`，退出或切换账号时取消并销毁旧实例。后台推送和 APNs 注册由 App 负责。
+将已配置的 `CryoNet` 实例传入，按账号持有一个订阅。App 在进入前台时调用 `activate()`，进入后台时调用 `deactivate()`，退出或切换账号时取消并销毁旧实例。
 
 ```swift
 import CryoNet
@@ -977,7 +1059,7 @@ data: {"orderId":"A12","status":"paid"}
 
 ```
 
-每条需补发的消息应带稳定、唯一的 ID。重连将最近完整事件块的非空 ID 放入 `Last-Event-ID`，空 `id:` 清除游标。服务端需按账号和订阅范围保存历史，按顺序补发该 ID **之后** 的消息，再衔接实时流。客户端不会自动推断丢失内容，也不会过滤合法的同 ID 消息。App 应按业务 ID 和版本幂等处理 SSE 与 APNs，首次启动、游标过期或历史不可用时通过普通 HTTP 同步订单和未读数。
+每条需补发的消息应带稳定、唯一的 ID。重连将最近完整事件块的非空 ID 放入 `Last-Event-ID`，空 `id:` 清除游标。服务端需按账号和订阅范围保存历史，按顺序补发该 ID **之后** 的消息，再衔接实时流。客户端不会自动推断丢失内容，也不会过滤合法的同 ID 消息。应按事件 ID 和版本幂等处理重复消息，首次启动、游标过期或历史不可用时通过普通 HTTP 同步订单和未读数。
 
 ## 流式请求（SSE / JSON / Decodable）
 

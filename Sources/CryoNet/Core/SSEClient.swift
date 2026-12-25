@@ -1,7 +1,6 @@
 import Alamofire
 import Foundation
 
-@available(tvOS 13, *)
 public extension CryoNet {
     /// 创建前台 GET 订阅。调用 ``SSEClient/connect(_:)`` 后才建立连接。
     ///
@@ -15,7 +14,7 @@ public extension CryoNet {
     ///   - configuration: 退避、次数及缓冲上限，详见 ``SSEConfiguration``。
     ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。
     /// - Returns: 尚未启动的独立客户端，需要由调用方强引用。
-    /// - Important: 后台推送由 App 负责。退出登录或切换账号前应取消并销毁旧实例。
+    /// - Important: 退出登录或切换账号前应取消并销毁旧实例。
     ///
     /// ### 使用示例
     /// ```swift
@@ -49,7 +48,6 @@ public extension CryoNet {
 }
 
 /// 每个实例绑定一个账号的一条订阅。由调用方持有，并在切换账号时销毁。
-@available(tvOS 13, *)
 @MainActor
 public final class SSEClient {
     /// 连接状态快照，所有变更均发生在主线程。
@@ -362,7 +360,6 @@ public final class SSEClient {
         cancel()
         if case .failed = update { state = .failed } else { state = .closed }
         if case .failed(let failure) = update, failure.kind == .authenticationExpired,
-           #available(iOS 17, macOS 14, tvOS 17, watchOS 10, *),
            let bound = interceptor as? SessionInterceptor {
             bound.expire(revision: failure.authenticationRevision, authorization: authorization)
         }

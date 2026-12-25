@@ -1,14 +1,37 @@
 import Foundation
 import Observation
 
-/// 供 SwiftUI 与网络层共享的可观察登录会话。每个账号环境保留一个实例。
+/// 供 Swift、UIKit、SwiftUI 与网络层共享的可观察登录会话。每个账号环境保留一个实例。
 ///
 /// 默认仅在内存中保存凭证。传入 ``KeychainTokenStore`` 后，初始化时尝试恢复一次。
 /// 登录与退出先同步更新存储，再发布新状态。存储失败时保留上一次成功提交的会话。
 /// - Important: 本地恢复只表示存在凭证，服务端仍可拒绝已过期的凭证。
-@available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
 @MainActor @Observable
 public final class CryoSession: TokenManagerProtocol, AuthenticationSessionManaging {
+    /// 进程内共享的内存会话。需要钥匙串、刷新策略或账号隔离时，请创建独立实例。
+    /// 网络客户端仍需显式调用 ``CryoNetConfiguration/useSession(_:responseConfig:expiredBusinessCodes:handleFailure:)``。
+    public static let shared = CryoSession()
+
+    @ObservationIgnored private let observers = LoginObservers()
+
+    /// 订阅已提交的登录状态。每个订阅独立，适合控制器或纯 Swift 对象。
+    /// - Parameters:
+    ///   - deliverCurrent: 默认在方法返回前同步发送当前状态。传 false 仅接收后续提交。
+    ///   - handler: 主执行器回调。显式重新登录也会发送 true，凭证刷新不发送。请弱引用持有订阅的对象。
+    /// - Returns: 需要由调用方持有的订阅，取消或释放后停止通知。
+    public func observeLoginState(deliverCurrent: Bool = true,
+                                  _ handler: @escaping @MainActor (Bool) -> Void) -> CryoSessionObservation {
+        let observation = observers.add(handler)
+        if deliverCurrent { handler(isLoggedIn) }
+        return observation
+    }
+
+    /// 每次读取创建独立的登录状态流，先提供当前值，再提供已提交的变化。
+    ///
+    /// 最多缓存最新状态，慢消费者可能跳过中间变化。取消消费任务或释放会话时结束。
+    /// 需要逐次处理登录或切换账号时请使用 ``observeLoginState(deliverCurrent:_:)``。
+    public var loginStates: AsyncStream<Bool> { observers.stream(initial: isLoggedIn) }
+
     /// 会话输入校验错误，不包含凭据内容。
     public enum SessionError: Error {
         /// Token 为空或包含空白、换行、控制字符。
@@ -122,7 +145,9 @@ public final class CryoSession: TokenManagerProtocol, AuthenticationSessionManag
         token = value
         revision = UUID()
         state = value == nil ? .unauthenticated : .authenticated
-        onLoginChange?(isLoggedIn)
+        let committed = revision
+        observers.publish(isLoggedIn) { revision == committed }
+        if revision == committed { onLoginChange?(isLoggedIn) }
     }
 
     fileprivate var currentCredential: String? { isLoggedIn ? token : nil }
@@ -211,7 +236,6 @@ public final class CryoSession: TokenManagerProtocol, AuthenticationSessionManag
 }
 
 /// 只为显式启用统一会话的请求处理最终 401，保留其他拦截器原有行为。
-@available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
 final class SessionInterceptor: DefaultInterceptor, @unchecked Sendable {
     @MainActor
     func expire(revision: UUID?, authorization: String?) {
@@ -222,7 +246,6 @@ final class SessionInterceptor: DefaultInterceptor, @unchecked Sendable {
     }
 }
 
-@available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
 public extension CryoNetConfiguration {
     /// 将同一个实例用于 Token 注入、会话版本检查和最终认证失效处理。
     ///

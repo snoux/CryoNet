@@ -31,8 +31,7 @@ actor TokenRefreshCoordinator {
                     return true
                 }
                 guard await Self.isCurrent(session, revision) else { return false }
-                if #available(iOS 17, macOS 14, tvOS 17, watchOS 10, *),
-                   let unified = manager as? CryoSession, let revision {
+                if let unified = manager as? CryoSession, let revision {
                     return await unified.refreshToken(for: revision) != nil
                 }
                 return await Self.$isRefreshing.withValue(true) {

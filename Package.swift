@@ -3,10 +3,10 @@ import PackageDescription
 
 let package = Package(
     name: "CryoNet",
-    platforms: [.macOS(.v12),
-                .iOS(.v13),
-                .tvOS(.v12),
-                .watchOS(.v9)],
+    platforms: [.macOS(.v14),
+                .iOS(.v17),
+                .tvOS(.v17),
+                .watchOS(.v10)],
     products: [
         .library(
             name: "CryoNet",

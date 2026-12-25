@@ -63,7 +63,6 @@ private actor RefreshTokens: TokenManagerProtocol {
     }
 }
 
-@available(tvOS 13, *)
 final class SSEClientTests: XCTestCase {
     func testEveryByteBoundary() {
         let raw = "\u{FEFF}: ping\r\nretry: 1234\rretry: -5\nretry: 2.0\nid: 7\r\r" +

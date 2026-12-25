@@ -2,9 +2,10 @@
 
 ## 2.0.0（GitHub 预发布）
 
-- 新增 iOS 17+ 可选的 `CryoSession` 与 `useSession`，SwiftUI 可直接观察登录状态。原有网络接口保持兼容。
+- 最低支持 iOS 17、macOS 14、tvOS 17、watchOS 10。
+- 新增 `CryoSession.shared`、独立登录会话及 `useSession`。支持 SwiftUI 观察、UIKit 和纯 Swift 多订阅回调及异步状态流。
 - 新增 `KeychainTokenStore` 与可注入的存储协议。支持启动恢复、并发刷新、临时失败保留登录和按会话处理最终 401，可配置业务失效码。
-- 同名标签更新自 `72910e9`。锁定旧提交的项目需核对依赖 revision。
+- 迁移说明及接入示例见 [README](README.md#登录会话)。
 
 ## 2.0.0-beta.1（预发布）
 
@@ -25,8 +26,7 @@
 ### 接入注意事项
 
 - SwiftPM 试用时指定精确版本 `2.0.0-beta.1`。生产项目可继续使用 `1.0.4`。
-- SSE 断线补发依赖服务端支持 `Last-Event-ID`，后台通知和生命周期由 App 管理。
-- 网络层与 SSE 已通过本地模拟测试，生产服务及真机推送尚未联调。
+- SSE 断线补发依赖服务端支持 `Last-Event-ID`。
 
 ## 1.0.4
 

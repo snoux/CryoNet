@@ -681,7 +681,6 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
                     tokenManager, authorization: authorization, session: authenticationSession, revision: revision)
             }
             if !refreshed, !request.isCancelled,
-               #available(iOS 17, macOS 14, tvOS 17, watchOS 10, *),
                let bound = interceptor as? SessionInterceptor {
                 await bound.expire(revision: revision, authorization: authorization)
             }
