@@ -22,7 +22,7 @@ open class DefaultResponseStructure: ResponseStructureConfig, @unchecked Sendabl
 
     /// 业务失败原因提取，可重写。
     ///
-    /// - Note: 仅在 HTTP 2xx 且业务判定失败时使用。
+    /// - Note: 绑定 CryoSession 后也用于非 2xx 的 JSON 错误正文。
     open func extractFailureReason(from json: JSON, originalData: Data) -> String? {
         let commonKeys = ["message", "msg", "error", "reason", "detail"]
         for key in commonKeys {
@@ -75,7 +75,7 @@ public struct ResponseConfig: ResponseStructureConfig, @unchecked Sendable {
     /// - Parameters:
     ///   - extractData: 可选的自定义数据提取闭包，返回提取的数据或错误。如果为 nil 则使用默认逻辑
     ///   - isSuccess: 可选的自定义成功判断闭包，返回是否成功。如果为 nil 则使用默认逻辑
-    ///   - extractFailureReason: 可选的业务错误信息提取闭包，仅在 HTTP 2xx 且业务判定失败时使用。
+    ///   - extractFailureReason: 可选的业务错误信息提取闭包，绑定 CryoSession 后也用于非 2xx 的 JSON 错误正文。
     ///   - extractBusinessCode: 可选的业务错误码提取闭包，默认读取 `code` 字段。
     public init(
         extractData: ((JSON, Data) -> Result<Data, Error>)? = nil,
@@ -453,9 +453,16 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
         isCompleteResponse: Bool
     ) -> Result<Data, Error> {
         let json = try? JSON(data: jsonData)
-        let message = json.flatMap {
+        let reason = json.flatMap {
             responseConfig.extractFailureReason(from: $0, originalData: jsonData)
-        } ?? "拦截器未获取到失败原因"
+        }
+        let message: String
+        if self is SessionInterceptor {
+            let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = trimmed.flatMap { $0.isEmpty ? nil : $0 } ?? "请求失败，请稍后重试"
+        } else {
+            message = reason ?? "拦截器未获取到失败原因"
+        }
         let businessCode = json.flatMap {
             responseConfig.extractBusinessCode(from: $0, originalData: jsonData)
         }
@@ -541,7 +548,7 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
     ///   - data: 原始响应体。
     ///   - underlyingError: Alamofire 或 URLSession 产生的底层错误。
     /// - Returns: 非 2xx 时返回标准化错误，2xx 时返回 `nil`。
-    private func handleHTTPStatusCode(
+    func handleHTTPStatusCode(
         _ statusCode: Int,
         data: Data? = nil,
         underlyingError: Error? = nil
@@ -668,7 +675,8 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
     /// 每个请求仅重试一次，且只重试 HTTP 401。
     func retry(_ request: Request, for session: Session, dueTo error: Error, completion: @escaping (RetryResult) -> Void) {
         guard !isRefreshRequest, !request.isCancelled,
-              (error as? AFError)?.responseCode == 401 else {
+              let status = (error as? AFError)?.responseCode, !(200..<300).contains(status),
+              status == 401 || interceptor is SessionInterceptor else {
             completion(.doNotRetry)
             return
         }
@@ -676,13 +684,22 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
             let authorization = request.request?.value(forHTTPHeaderField: "Authorization")
             let revision = authenticationContext?.revision
             var refreshed = false
-            if request.retryCount == 0 {
+            if status == 401, request.retryCount == 0 {
                 refreshed = await TokenRefreshCoordinator.shared.refresh(
                     tokenManager, authorization: authorization, session: authenticationSession, revision: revision)
             }
             if !refreshed, !request.isCancelled,
                let bound = interceptor as? SessionInterceptor {
-                await bound.expire(revision: revision, authorization: authorization)
+                var body = (request as? DataRequest)?.data
+                if let file = (request as? DownloadRequest)?.fileURL,
+                   let handle = try? FileHandle(forReadingFrom: file) {
+                    defer { try? handle.close() }
+                    body = try? handle.read(upToCount: 65536)
+                }
+                if let failure = bound.httpFailure(status: status, data: body, revision: revision, error: error) {
+                    let consumed = await bound.expire(failure, authorization: authorization)
+                    authenticationContext?.record(failure, consumed: consumed)
+                }
             }
             completion(refreshed && !request.isCancelled ? .retry : .doNotRetry)
         }

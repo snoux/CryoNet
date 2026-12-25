@@ -652,7 +652,7 @@ public actor DownloadManager {
         attempts[id] = nil
         running.remove(id)
         pendingQueue.removeAll { $0 == id }
-        let revision = authenticationContexts.removeValue(forKey: id)?.revision
+        let context = authenticationContexts.removeValue(forKey: id)
         if let request = task.response { logging.write(request, started: started) }
         do {
             let file = try response.result.get()
@@ -675,7 +675,7 @@ public actor DownloadManager {
                 body = try? handle.read(upToCount: 65536)
             }
             notifyGlobalFailure(error: error, response: response.response, responseData: body,
-                                request: response.request, authenticationRevision: revision,
+                                request: response.request, context: context,
                                 preferredKind: cancelled ? .cancelled : nil)
         }
         tasks[id] = task
@@ -707,14 +707,14 @@ public actor DownloadManager {
     ///   - response: HTTP 响应。
     ///   - responseData: 下载响应数据。
     ///   - request: 发生失败的 URL 请求。
-    ///   - authenticationRevision: 请求首次适配时捕获的认证会话 UUID revision。
+    ///   - context: 请求首次适配的认证版本与最终失效处理结果。
     ///   - preferredKind: 上层已确定的错误类别。
     private func notifyGlobalFailure(
         error: Error,
         response: HTTPURLResponse?,
         responseData: Data?,
         request: URLRequest?,
-        authenticationRevision: UUID?,
+        context: RequestAuthenticationContext?,
         preferredKind: CryoFailure.Kind? = nil
     ) {
         guard let handler = interceptor as? CryoFailureHandling else { return }
@@ -722,10 +722,13 @@ public actor DownloadManager {
             error,
             response: response,
             responseData: responseData,
-            authenticationRevision: authenticationRevision,
+            authenticationRevision: context?.revision,
             preferredKind: preferredKind
         )
-        handler.handleFailure(failure, request: request)
+        let recorded = preferredKind == nil ? context?.recordedHTTPFailure(status: failure.statusCode) : nil
+        if recorded?.consumed != true {
+            handler.handleFailure(recorded?.failure ?? failure, request: request)
+        }
     }
     
     // MARK: - 事件派发

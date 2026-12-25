@@ -9,7 +9,8 @@ import SwiftyJSON
 ///
 /// - Note:
 ///   - 在 `DefaultInterceptor` 中，网络层错误（AFError/URLError）与 HTTP 非 2xx 会先返回失败，
-///     仅在 HTTP 2xx 且可解析 JSON 时，才会进入 `isSuccess` / `extractData` / `extractFailureReason`。
+///     仅在 HTTP 2xx 且可解析 JSON 时才进入 `isSuccess` 和 `extractData`。
+///   - 使用 `useSession` 时，非 2xx 的 JSON 正文也会用于提取失败文案和业务码。
 public protocol ResponseStructureConfig: Sendable {
     /// 判断响应是否成功
     ///
@@ -23,13 +24,13 @@ public protocol ResponseStructureConfig: Sendable {
     /// 业务失败时从响应中提取错误原因（可选）。
     ///
     /// - Note:
-    ///   - 仅在 `isSuccess(json:) == false` 的业务失败场景调用。
+    ///   - 在业务判定失败时调用。绑定会话时也用于非 2xx 的 JSON 正文。
     func extractFailureReason(from json: JSON, originalData: Data) -> String?
 
     /// 失败时从响应中提取业务错误码（可选）。
     ///
     /// - Note:
-    ///   - 仅在 `isSuccess(json:) == false` 的业务失败场景调用。
+    ///   - 在业务判定失败时调用。绑定会话时也用于非 2xx 的 JSON 正文。
     ///   - 该错误码会保存到 ``CryoFailure/businessCode``，便于全局处理登录失效等业务状态。
     func extractBusinessCode(from json: JSON, originalData: Data) -> Int?
 }

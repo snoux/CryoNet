@@ -260,6 +260,7 @@ public extension CryoResult {
         consumers.retainCallback()
         request.response { response in
             self.debugRequestLog(response.data)
+            if self.emitRecordedHTTPFailure(response, localFailure: failure) { return }
             let originalData = response.data
 
             guard let interceptor = self.interceptor else {

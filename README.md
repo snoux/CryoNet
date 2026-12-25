@@ -132,8 +132,55 @@ func monitor(_ session: CryoSession) -> Task<Void, Never> {
 - `KeychainTokenStore` 保存一个原始 Bearer Token，按 service 和 account（默认 `session-token`）区分账号和环境。也可实现 `SessionTokenStoring` 提供自定义存储。
 - 创建会话时同步恢复。恢复只表示本地有凭证。读取失败可检查 `storageError`，解锁后调用 `try session.restore()`。写入、删除失败时会抛错并保留上次成功的会话。
 - 需要刷新时，把上例的初始化替换为 `CryoSession(store: store) { old in try await authAPI.refresh(old) }`。其中 `authAPI` 是自有的独立刷新客户端。返回新 Token 会更新存储。临时失败请抛错以保留登录，明确失效时返回 nil。
-- HTTP 和 SSE 的 401 可合并并发刷新，最多重试一次。没有刷新器、明确失效或重试仍收到 401 时，按请求版本与凭证校验后退出。403 不触发退出。手动调用 `refreshToken()` 失败返回 nil。
-- 业务失效码可用 `useSession(session, responseConfig: config, expiredBusinessCodes: [10001])` 设置。通过 `ResponseConfig` 提供成功条件和业务码提取逻辑。仅业务判定失败且命中配置时退出。
+- 主动调用 `refreshToken()` 失败时返回 nil。自动检测依赖请求响应，不定时轮询服务端。
+
+### 按 HTTP 状态或业务码处理登录失效
+
+以下业务码、成功条件与文案仅作示例。仅当服务端明确约定 409 表示登录冲突时，才将其加入失效集合。
+
+```swift
+import CryoNet
+
+@MainActor
+func makeAPI(session: CryoSession,
+             showExpiry: @escaping @MainActor @Sendable (String) -> Void) -> CryoNet {
+    let rules = ResponseConfig(
+        isSuccess: { $0["code"].int == 0 },
+        extractFailureReason: { json, _ in json["message"].string },
+        extractBusinessCode: { json, _ in json["code"].int }
+    )
+    return CryoNet {
+        $0.baseURL = "https://api.example.com"
+        $0.useSession(
+            session,
+            responseConfig: rules,
+            expiredBusinessCodes: [10001, 10002],
+            expiredHTTPStatusCodes: [401, 409],
+            onSessionExpired: { failure in
+                switch failure.businessCode {
+                case 10001: showExpiry("账号已在另一台设备登录")
+                case 10002: showExpiry("账号暂时不可用")
+                default: showExpiry(failure.message)
+                }
+            },
+            handleFailure: { failure, _ in
+                // 普通失败仍在这里统一处理。更新界面前请切到主执行器。
+            }
+        )
+    }
+}
+```
+
+判定顺序如下。
+
+1. HTTP 401 优先合并刷新，成功后最多重试一次。刷新抛错或新凭证写入失败时保留登录，即使业务码命中也不自动退出。其他状态码不会触发刷新。
+2. 最终非 2xx 响应保留 HTTP 错误类别和状态。使用 `responseConfig` 从 JSON 提取文案和业务码，不执行 `isSuccess`。正文缺失、解析失败或文案为空时使用安全的默认提示，不展示原始正文。状态码或业务码任一命中即可进入失效检查。两者同时命中也只处理一次。
+3. HTTP 2xx 仅在 `intercept***` 或上传响应判定业务失败时匹配业务码。普通成功响应不会退出。默认状态集合是 `[401]`，默认业务码集合为空。传空状态集合仅关闭状态码匹配，仍可按业务码失效。默认 403 和 409 不会单独导致退出。
+4. SDK 核对请求会话版本与被拒的 Bearer 凭证，成功清理后才在主执行器调用一次 `onSessionExpired`。主动退出、游客请求、过期会话、凭证已变更或删除失败均不发送通知。删除失败可检查 `session.storageError`。
+
+专属回调提供 `message`、`businessCode`、`statusCode`、`responseData` 和请求原有的 `authenticationRevision`。可直接使用服务器约定可展示的 `message`，或优先按业务码、再按 HTTP 状态码区分原因。SDK 不展示界面。已由专属回调处理的失效不会再走 `handleFailure`，局部失败回调、异步抛错和 SSE 的 `.failed` 仍保留。未设置专属回调时沿用原来的全局处理方式。
+
+SSE 握手失败和下载错误最多读取 64 KiB 正文。单次 `streamRequest` 不汇总错误正文，仅能按 HTTP 状态判断。SSE 事件内容本身不执行业务失效规则。上传下载管理器需复用相同的拦截器和凭证管理器。
 
 ### 从 1.x 迁移登录态
 
@@ -144,7 +191,7 @@ func monitor(_ session: CryoSession) -> Task<Void, Never> {
 
 ## 统一失败模型与全局处理入口
 
-拦截请求将 HTTP、业务、网络和解析失败统一为 `CryoFailure`，并由拦截器的 `handleFailure` 作为唯一全局处理入口。
+拦截请求将 HTTP、业务、网络和解析失败统一为 `CryoFailure`，默认由拦截器的 `handleFailure` 统一处理，已由 `onSessionExpired` 处理的登录失效除外。
 
 主要变化：
 
@@ -176,7 +223,7 @@ func monitor(_ session: CryoSession) -> Task<Void, Never> {
    → CryoFailure(.network / .cancelled)
 
 使用支持 CryoFailureHandling 的拦截器处理 intercept*** 响应时
-→ handleFailure（该拦截器的全局处理）
+→ 已配置且完成失效退出时通知 onSessionExpired，否则走 handleFailure
 → failure（当前请求，可选）
 ```
 
@@ -441,7 +488,7 @@ cryoNet.request(API.newsList)
 - 网络层错误：HTTP `2xx` 或未收到 HTTP 响应时，再处理超时、断网、DNS/TLS、请求取消等错误。
 - 业务层最后：仅在 HTTP `2xx` 且 JSON 可解析时，才会执行 `isSuccess`。
 - `isSuccess` 默认值：未配置时默认返回 `true`（即业务层默认成功）。
-- `extractFailureReason` 调用时机：仅在 HTTP 2xx 且 `isSuccess == false` 时调用。
+- `extractFailureReason` 调用时机：HTTP 2xx 且 `isSuccess == false` 时调用。配置 `useSession` 后也会用于非 2xx 的 JSON 正文。
 - `extractFailureReason` 默认逻辑：尝试 `message/msg/error/reason/detail`，取不到使用兜底文案。
 - 拦截器优先级：`request(..., interceptor:)` 传入的请求级拦截器优先；未传时回退到 `CryoNetConfiguration.interceptor`。
 - 未配置拦截器时：所有 `intercept***` 系列接口直接失败，提示使用 `response***` 系列接口。
@@ -748,7 +795,7 @@ actor AppAuthenticationSession: AuthenticationSessionManaging {
 - 旧请求携带的 revision 与当前 revision 不一致时，不能退出当前新会话。
 - revision 通常不需要持久化；App 重启后旧进程请求已不存在，启动时重新生成 UUID 即可。
 
-HTTP 401 仍会先由 Alamofire `RequestRetrier` 尝试刷新 Token 并重试；只有刷新失败或重试后仍然失败才进入 `handleFailure`。HTTP 200 下的业务登录失效码会直接进入 `handleFailure`。如果该业务码也需要自动刷新并重放原请求，则需要额外的异步业务重试机制，不建议在 `handleFailure` 中直接重放 `URLRequest`。
+以下描述适用于未设置专属失效回调的客户端。HTTP 401 仍会先由 Alamofire `RequestRetrier` 尝试刷新 Token 并重试；只有刷新失败或重试后仍然失败才进入 `handleFailure`。HTTP 200 下的业务登录失效码会直接进入 `handleFailure`。如果该业务码也需要自动刷新并重放原请求，则需要额外的异步业务重试机制，不建议在 `handleFailure` 中直接重放 `URLRequest`。
 
 > `handleFailure` 不依赖局部 `failure` 闭包，但仍需要通过 `interceptModel`、`interceptJSON` 等响应 API 消费响应，才能解析服务端业务状态。仅创建 `request()` 而不注册任何响应处理时，业务 JSON 不会被解析。
 
@@ -1027,7 +1074,7 @@ final class OrderMessages {
 
 - GET 地址由 `baseURL + path` 得到。默认复用 CryoNet 配置中的会话、基础请求头和请求拦截器，可传 `headers` 覆盖业务头。等待数据默认超时 60 秒。自定义 Session 建议关闭额外的自动重试。
 - 回调在主线程，闭包中引用持有者时用 `[weak self]`。重复连接无效，`cancel()` 静默停止，保留内存中的 `lastEventID`。不要在 `.reconnecting` 中再次启动连接。
-- 配有拦截器时，401 最多尝试一次共享刷新，Token 管理器需保存新值供下一次请求适配。刷新失败或再次 401 时触发一次 `.failed`。订阅仅通过上述回调报告状态，不调用普通请求的 JSON 响应拦截和全局失败回调。配置认证会话时，重新连接前若发现 revision 已变或正在退出，会静默停止。
+- 配有拦截器时，401 最多尝试一次共享刷新，Token 管理器需保存新值供下一次请求适配。刷新失败或再次 401 时触发一次 `.failed`。订阅通过上述回调报告状态，不调用普通请求的全局失败回调。绑定会话时非 2xx 握手会提取错误字段，可触发专属失效通知。配置认证会话时，重新连接前若发现 revision 已变或正在退出，会静默停止。
 - 正常断流、超时、断网等暂时性连接错误和 HTTP 408、429、500、502、503、504 会自动重连。首次等待 1 秒，之后翻倍，最长 60 秒，收到消息后重置。服务端 `retry` 以毫秒指定基础间隔，限制在 0.5～60 秒。`autoReconnect: false` 关闭断线重连。204 正常结束，403、错误的响应类型、TLS 错误等终止订阅。
 
 ### 可选策略与续传

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftyJSON
 
 /// 供 Swift、UIKit、SwiftUI 与网络层共享的可观察登录会话。每个账号环境保留一个实例。
 ///
@@ -54,6 +55,8 @@ public final class CryoSession: TokenManagerProtocol, AuthenticationSessionManag
 
     private var state: AuthenticationState = .unauthenticated
     @ObservationIgnored private var token: String?
+    /// 同一会话可能同时绑定多个客户端。只记录已成功通知的旧版本。
+    @ObservationIgnored fileprivate var notifiedRevision: UUID?
     @ObservationIgnored private var pendingRefresh: Task<String?, Never>?
     @ObservationIgnored private var refreshID: UUID?
     /// 临时网络或写入错误不能视为服务端明确拒绝刷新。
@@ -235,42 +238,144 @@ public final class CryoSession: TokenManagerProtocol, AuthenticationSessionManag
     }
 }
 
-/// 只为显式启用统一会话的请求处理最终 401，保留其他拦截器原有行为。
+/// 仅对显式绑定 CryoSession 的客户端启用失效规则。HTTP 失败在重试决策后处理。
 final class SessionInterceptor: DefaultInterceptor, @unchecked Sendable {
-    @MainActor
-    func expire(revision: UUID?, authorization: String?) {
-        guard let session = authenticationSession as? CryoSession, let revision,
-              !session.refreshUnavailable, let token = session.currentCredential,
-              authorization == "Bearer " + token else { return }
-        _ = try? session.invalidate(ifCurrent: revision)
+    private let session: CryoSession
+    private let businessCodes: Set<Int>
+    private let statusCodes: Set<Int>
+    private let onExpired: (@MainActor @Sendable (CryoFailure) -> Void)?
+
+    init(session: CryoSession, responseConfig: ResponseStructureConfig,
+         businessCodes: Set<Int>, statusCodes: Set<Int>,
+         onExpired: (@MainActor @Sendable (CryoFailure) -> Void)?,
+         handleFailure: (@Sendable (CryoFailure, URLRequest?) -> Void)?) {
+        self.session = session
+        self.businessCodes = businessCodes
+        self.statusCodes = statusCodes
+        self.onExpired = onExpired
+        super.init(responseConfig: responseConfig, authenticationSession: session, handleFailure: handleFailure)
+    }
+
+    /// 只提取错误字段，不对非成功 HTTP 响应执行成功判定或数据转换。
+    override func handleHTTPStatusCode(_ statusCode: Int, data: Data? = nil,
+                                       underlyingError: Error? = nil) -> Error? {
+        guard let base = super.handleHTTPStatusCode(statusCode, data: data, underlyingError: underlyingError)
+        else { return nil }
+        let error = base as NSError
+        var info = error.userInfo
+        if error.domain == "HTTPError" { info[NSLocalizedDescriptionKey] = "请求失败，请稍后重试" }
+        guard let data, let json = try? JSON(data: data) else {
+            return NSError(domain: error.domain, code: error.code, userInfo: info)
+        }
+        if let text = responseConfig.extractFailureReason(from: json, originalData: data)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            info[NSLocalizedDescriptionKey] = text
+        }
+        if let code = responseConfig.extractBusinessCode(from: json, originalData: data) {
+            info["businessCode"] = code
+        }
+        return NSError(domain: error.domain, code: error.code, userInfo: info)
+    }
+
+    /// 保留原始状态、正文和会话版本。无 JSON 或正文不完整时沿用 HTTP 错误。
+    func httpFailure(status: Int, data: Data?, revision: UUID?, error: Error? = nil) -> CryoFailure? {
+        guard let cause = handleHTTPStatusCode(status, data: data, underlyingError: error) else { return nil }
+        return CryoFailure.wrapping(cause, response: nil, responseData: data, authenticationRevision: revision)
+    }
+
+    /// HTTP 失败可同时匹配两类码，业务成功的 2xx 不触发失效。
+    func matches(_ failure: CryoFailure) -> Bool {
+        switch failure.kind {
+        case .authenticationExpired, .http:
+            if let status = failure.statusCode, statusCodes.contains(status) { return true }
+        case .business: break
+        default: return false
+        }
+        return failure.businessCode.map(businessCodes.contains) ?? false
+    }
+
+    /// 在主执行器完成凭证比对、退出和通知。返回是否应跳过本次全局失败回调。
+    @MainActor @discardableResult
+    func expire(_ failure: CryoFailure, authorization: String?) -> Bool {
+        guard matches(failure), let revision = failure.authenticationRevision, let authorization else { return false }
+        if revision == session.notifiedRevision { return onExpired != nil }
+        guard revision == session.revision, let token = session.currentCredential,
+              authorization == "Bearer " + token,
+              !(failure.statusCode == 401 && session.refreshUnavailable),
+              (try? session.invalidate(ifCurrent: revision)) == true else { return false }
+        guard let onExpired else { return false }
+        session.notifiedRevision = revision
+        onExpired(failure)
+        return true
+    }
+
+    /// 业务失败在解析完成后才可判断。未设置专属回调时保留原全局回调时序。
+    override func handleFailure(_ failure: CryoFailure, request: URLRequest?) {
+        guard failure.kind == .business, matches(failure) else {
+            super.handleFailure(failure, request: request)
+            return
+        }
+        if onExpired == nil { super.handleFailure(failure, request: request) }
+        Task { @MainActor in
+            let consumed = self.expire(failure, authorization: request?.value(forHTTPHeaderField: "Authorization"))
+            if !consumed, self.onExpired != nil { self.forward(failure, request: request) }
+        }
+    }
+
+    private func forward(_ failure: CryoFailure, request: URLRequest?) {
+        super.handleFailure(failure, request: request)
     }
 }
 
 public extension CryoNetConfiguration {
-    /// 将同一个实例用于 Token 注入、会话版本检查和最终认证失效处理。
-    ///
+    /// 使用默认 HTTP 401 失效规则，保留原有双参数尾随失败回调。
     /// - Parameters:
-    ///   - session: 宿主持有的登录会话，不影响 Alamofire 的网络会话。
-    ///   - responseConfig: 业务响应格式。默认接受 HTTP 成功的 JSON 并保留原结构。
-    ///   - expiredBusinessCodes: 额外表示登录失效的业务错误码，默认空集合。仅业务判定失败后生效。
-    ///   - handleFailure: 原有全局失败回调，不保证运行在主线程。
-    /// - Important: 此方法替换原 tokenManager 和 interceptor。最终 HTTP 401 才会触发自动退出，
-    ///   普通业务失败和 HTTP 403 不会退出。业务错误码不会触发 HTTP 重试。
+    ///   - session: 网络客户端与界面共用的登录会话。
+    ///   - responseConfig: 成功判断、数据及失败字段提取规则。
+    ///   - expiredBusinessCodes: 额外触发退出的业务码集合。
+    ///   - handleFailure: 全局失败回调，也接收导致退出的拦截请求失败。
     mutating func useSession(_ session: CryoSession,
                              responseConfig: ResponseStructureConfig = DefaultResponseStructure(),
                              expiredBusinessCodes: Set<Int> = [],
                              handleFailure: (@Sendable (CryoFailure, URLRequest?) -> Void)? = nil) {
+        useSession(session, responseConfig: responseConfig, expiredBusinessCodes: expiredBusinessCodes,
+                   expiredHTTPStatusCodes: [401], onSessionExpired: nil, handleFailure: handleFailure)
+    }
+
+    /// 绑定登录会话，统一注入 Token、刷新 401 并处理最终认证失效。
+    ///
+    /// HTTP 401 先尝试刷新一次，刷新成功先重试，临时刷新失败保留登录。
+    /// 最终非 2xx 响应只提取失败文案和业务码，任一失效集合命中即可退出。
+    /// HTTP 2xx 仅在业务判定失败时匹配业务码。不会因其他状态码自动刷新。
+    ///
+    /// - Parameters:
+    ///   - session: 由调用方持有的登录会话。此配置替换 tokenManager 和 interceptor。
+    ///   - responseConfig: 业务响应规则。错误字段提取器也用于非 2xx 的 JSON 正文。
+    ///   - expiredBusinessCodes: 表示登录失效的业务码集合，默认不匹配任何业务码。
+    ///   - expiredHTTPStatusCodes: 表示登录失效的非 2xx 状态，默认仅 401。空集合关闭状态码判定。
+    ///   - onSessionExpired: 在主执行器上收到导致本次成功退出的原始失败，含旧会话版本。
+    ///     同一会话只通知一次。主动退出、临时刷新失败和清理失败不通知。
+    ///   - handleFailure: 拦截请求的全局失败回调。专属回调已处理的失效不会再次转发。
+    ///     请求局部失败、异步抛错和 SSE 终止事件仍然交付。
+    ///
+    /// ### 使用示例
+    /// ```swift
+    /// config.useSession(session, expiredBusinessCodes: [10001, 10002],
+    ///                   expiredHTTPStatusCodes: [401, 409],
+    ///                   onSessionExpired: { failure in
+    ///     showExpiry(failure.message)
+    /// })
+    /// ```
+    /// 示例代码仅适用于服务端已约定这些失效码的场景。
+    mutating func useSession(_ session: CryoSession,
+                             responseConfig: ResponseStructureConfig = DefaultResponseStructure(),
+                             expiredBusinessCodes: Set<Int> = [],
+                             expiredHTTPStatusCodes: Set<Int> = [401],
+                             onSessionExpired: (@MainActor @Sendable (CryoFailure) -> Void)? = nil,
+                             handleFailure: (@Sendable (CryoFailure, URLRequest?) -> Void)? = nil) {
         tokenManager = session
-        interceptor = SessionInterceptor(responseConfig: responseConfig, authenticationSession: session) { failure, request in
-            if failure.kind == .business, let code = failure.businessCode, expiredBusinessCodes.contains(code),
-               let revision = failure.authenticationRevision {
-                let authorization = request?.value(forHTTPHeaderField: "Authorization")
-                Task { @MainActor in
-                    guard let token = session.currentCredential, authorization == "Bearer " + token else { return }
-                    _ = try? session.invalidate(ifCurrent: revision)
-                }
-            }
-            handleFailure?(failure, request)
-        }
+        interceptor = SessionInterceptor(session: session, responseConfig: responseConfig,
+                                         businessCodes: expiredBusinessCodes, statusCodes: expiredHTTPStatusCodes,
+                                         onExpired: onSessionExpired, handleFailure: handleFailure)
     }
 }

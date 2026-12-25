@@ -621,6 +621,9 @@ public actor UploadManager<Model: JSONParseable> {
                 underlyingError: error
             ).attachingAuthenticationRevision(task.cryoResult?.authenticationContext?.revision)
             interceptor.handleFailure(failure, request: response.request)
+        } else if let recorded = task.cryoResult?.authenticationContext?.recordedHTTPFailure(status: response.response?.statusCode) {
+            task.state = .failed
+            if !recorded.consumed { interceptor.handleFailure(recorded.failure, request: response.request) }
         } else {
             // 在 actor 内同步处理业务拦截和模型解析，避免并发回调覆盖状态
             switch self.interceptor.interceptResponse(response) {

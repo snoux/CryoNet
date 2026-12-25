@@ -39,6 +39,15 @@ final class LifecycleStub: URLProtocol {
                 body = "data: ok\n\n"
             } else { code = 401 }
         case "/denied": code = 403
+        case "/conflict", "/blocked", "/business", "/expired":
+            code = ["/conflict": 409, "/blocked": 403, "/expired": 401][url.path] ?? 200
+            body = #"{"result":77,"hint":"  会话已结束  "}"#
+        case "/malformed":
+            code = 409
+            body = "<html>private debug output</html>"
+        case "/blank":
+            code = 403
+            body = #"{"result":78,"hint":"   "}"#
         case "/stream":
             headers["Content-Type"] = "text/event-stream; charset=utf-8"
             body = ": ping\r\ndata: 中文\r\ndata: 😀\r\n\r\ndata: incomplete"

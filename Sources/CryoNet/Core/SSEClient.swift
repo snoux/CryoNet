@@ -9,7 +9,7 @@ public extension CryoNet {
     ///   - headers: 额外业务头，同名覆盖基础配置。Accept、Cache-Control 和游标由客户端管理。
     ///   - timeout: 等待网络数据的秒数，默认 60，非正值回退到全局超时。
     ///   - autoReconnect: 默认启用，关闭后仍允许一次 401 刷新。
-    ///   - interceptor: 请求适配器，nil 使用当前配置。响应不会经过普通 JSON 拦截器。
+    ///   - interceptor: 请求适配器，nil 使用当前配置。事件不经过 JSON 拦截器，绑定会话时非 2xx 握手会提取错误字段。
     ///   - session: 覆盖当前配置的会话，默认复用 CryoNet 的 Session。
     ///   - configuration: 退避、次数及缓冲上限，详见 ``SSEConfiguration``。
     ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。
@@ -248,6 +248,10 @@ public final class SSEClient {
                     return
                 }
                 self.logging.write(stream, started: started)
+                if self.interceptor is SessionInterceptor, !(200..<300).contains(response.statusCode) {
+                    disposition(.allow)
+                    return
+                }
                 guard response.statusCode == 200, response.mimeType?.lowercased() == "text/event-stream" else {
                     self.request = nil
                     disposition(.cancel)
@@ -264,14 +268,24 @@ public final class SSEClient {
             switch chunk.event {
             case .stream(.success(let bytes)):
                 guard !stream.isCancelled else { return }
+                if let status = stream.response?.statusCode, !(200..<300).contains(status) {
+                    if decoder.collectError(bytes) { stream.cancel() }
+                    return
+                }
                 let output = decoder.decode(bytes)
                 guard !output.isEmpty else { return }
                 DispatchQueue.main.async { [weak self] in self?.deliver(output, from: stream) }
             case .complete(let completion):
+                let body = decoder.errorBody
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.request === stream else { return }
                     self.request = nil
-                    self.ended(completion.error)
+                    if let response = completion.response, !(200..<300).contains(response.statusCode) {
+                        self.reject(response, authorization: completion.request?.value(forHTTPHeaderField: "Authorization"),
+                                    body: body.isEmpty ? nil : body)
+                    } else {
+                        self.ended(completion.error)
+                    }
                 }
             }
         }
@@ -302,16 +316,20 @@ public final class SSEClient {
     /// - Parameters:
     ///   - response: 服务端响应头。
     ///   - authorization: 本次请求的鉴权字段。
-    private func reject(_ response: HTTPURLResponse, authorization: String?) {
+    ///   - body: 有界的 HTTP 错误正文，不作为事件解析。
+    private func reject(_ response: HTTPURLResponse, authorization: String?, body: Data? = nil) {
         let code = response.statusCode
         if code == 204 { return finish(.closed) }
-        let failure = CryoFailure(
+        let bound = interceptor as? SessionInterceptor
+        let failure = bound?.httpFailure(status: code, data: body, revision: revision) ?? CryoFailure(
             kind: code == 401 ? .authenticationExpired : (code == 200 ? .decoding : .http),
             message: code == 200 ? "SSE 响应类型应为 text/event-stream" : "SSE HTTP \(code)",
             statusCode: code, authenticationRevision: revision)
         if code == 401, interceptor != nil, !refreshed {
             refreshed = true
             start(refreshing: failure, authorization: authorization)
+        } else if bound?.matches(failure) == true {
+            finish(.failed(failure), authorization: authorization)
         } else if [408, 429, 500, 502, 503, 504].contains(code) {
             reconnect(failure, retryAfter: SSEConfiguration.retryAfter(response))
         } else {
@@ -354,14 +372,14 @@ public final class SSEClient {
     /// 清理当前订阅后发送唯一终止通知，允许回调内再次连接。
     /// - Parameters:
     ///   - update: 正常关闭或最终失败。
-    ///   - authorization: 仅最终 401 需要核对被拒绝的凭证。
+    ///   - authorization: 核对最终失败所对应的凭证。
     private func finish(_ update: Update, authorization: String? = nil) {
         let receive = handler
         cancel()
         if case .failed = update { state = .failed } else { state = .closed }
-        if case .failed(let failure) = update, failure.kind == .authenticationExpired,
+        if case .failed(let failure) = update,
            let bound = interceptor as? SessionInterceptor {
-            bound.expire(revision: failure.authenticationRevision, authorization: authorization)
+            bound.expire(failure, authorization: authorization)
         }
         receive?(update)
     }

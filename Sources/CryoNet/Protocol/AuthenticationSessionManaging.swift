@@ -147,6 +147,23 @@ public actor DefaultAuthenticationSessionManager: AuthenticationSessionManaging 
 final class RequestAuthenticationContext: @unchecked Sendable {
     private let lock = NSLock()
     private var storedRevision: UUID?
+    private var finalHTTPFailure: (failure: CryoFailure, consumed: Bool)?
+
+    /// 记录最终 HTTP 结果，供同一请求的多个响应订阅者复用失效处理决定。
+    func record(_ failure: CryoFailure, consumed: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        finalHTTPFailure = (failure, consumed)
+    }
+
+    /// 只复用已完成重试决策的 HTTP 失败，不替换其他错误或取消结果。
+    func recordedHTTPFailure(status: Int?) -> (failure: CryoFailure, consumed: Bool)? {
+        guard let status else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard finalHTTPFailure?.failure.statusCode == status else { return nil }
+        return finalHTTPFailure
+    }
 
     /// 请求首次适配时记录认证 revision；重试不会覆盖初始 revision。
     func captureIfNeeded(_ revision: UUID) {

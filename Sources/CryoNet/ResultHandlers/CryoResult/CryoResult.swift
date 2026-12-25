@@ -223,6 +223,17 @@ extension CryoResult {
         localFailure(enrichedFailure)
     }
 
+    /// 复用适配器已解析的最终 HTTP 失败，避免重复执行错误提取闭包。
+    func emitRecordedHTTPFailure(_ response: AFDataResponse<Data?>, localFailure: (CryoFailure) -> Void) -> Bool {
+        guard let recorded = authenticationContext?.recordedHTTPFailure(status: response.response?.statusCode),
+              response.error?.isExplicitlyCancelledError != true else { return false }
+        if !recorded.consumed {
+            (interceptor as? CryoFailureHandling)?.handleFailure(recorded.failure, request: response.request)
+        }
+        localFailure(recorded.failure)
+        return true
+    }
+
     /// 统一执行拦截器响应、数据转换和失败分发。
     /// - Parameters:
     ///   - completeData: 是否使用拦截器的完整响应体处理方式。
@@ -240,6 +251,7 @@ extension CryoResult {
         consumers.retainCallback()
         request.response { response in
             self.debugRequestLog(response.data)
+            if self.emitRecordedHTTPFailure(response, localFailure: failure) { return }
             let originalData = response.data
             let urlRequest = response.request ?? self.request.request
 

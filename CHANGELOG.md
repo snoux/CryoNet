@@ -4,7 +4,9 @@
 
 - 最低支持 iOS 17、macOS 14、tvOS 17、watchOS 10。
 - 新增 `CryoSession.shared`、独立登录会话及 `useSession`。支持 SwiftUI 观察、UIKit 和纯 Swift 多订阅回调及异步状态流。
-- 新增 `KeychainTokenStore` 与可注入的存储协议。支持启动恢复、并发刷新、临时失败保留登录和按会话处理最终 401，可配置业务失效码。
+- 新增 `KeychainTokenStore` 与可注入的存储协议。支持启动恢复、并发刷新、临时失败保留登录和按会话处理最终 401。
+- 支持通过 `expiredHTTPStatusCodes` 与 `expiredBusinessCodes` 配置登录失效规则。非 2xx 响应可提取业务错误码和提示文案。
+- 新增主执行器回调 `onSessionExpired`，成功退出后仅通知一次，保留局部失败和异步抛错，避免全局重复提示。
 - 迁移说明及接入示例见 [README](README.md#登录会话)。
 
 ## 2.0.0-beta.1（预发布）

@@ -125,6 +125,15 @@ final class SSEDecoder: @unchecked Sendable {
     /// 当前连接独占的增量解析状态。
     private var parser: SSEParser
 
+    /// 非 2xx 握手正文与事件缓冲隔离，最多保存 64 KiB。
+    private(set) var errorBody = Data()
+
+    /// 达到上限后结束读取，避免无限错误流占用连接。
+    func collectError(_ bytes: Data) -> Bool {
+        errorBody.append(bytes.prefix(65536 - errorBody.count))
+        return errorBody.count == 65536
+    }
+
     /// 保存连接初始状态。
     /// - Parameter parser: 含续传游标和缓冲限制的解析器。
     init(_ parser: SSEParser) { self.parser = parser }

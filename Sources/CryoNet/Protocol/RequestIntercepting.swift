@@ -40,7 +40,7 @@ public protocol InterceptorConfigProvider {
 ///
 /// 使用该拦截器的 `intercept***` 请求发生最终失败时，CryoNet 会先调用
 /// `handleFailure`，然后再调用当前请求的可选局部失败回调。因此，即使调用方
-/// 未传入局部失败回调，全局处理仍会执行。
+/// 未传入局部失败回调，全局处理仍会执行。已通过 `onSessionExpired` 通知的失效只保留局部失败。
 public protocol CryoFailureHandling: Sendable {
     /// 处理使用当前拦截器的请求失败。
     /// - Parameters:
