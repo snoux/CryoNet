@@ -201,7 +201,7 @@ public final class SSEClient {
                 let refreshedSnapshot = await authentication?.snapshot()
                 guard !Task.isCancelled, self?.accepts(refreshedSnapshot) == true else { return }
                 guard success else {
-                    self?.finish(.failed(failure))
+                    self?.finish(.failed(failure), authorization: authorization)
                     return
                 }
             }
@@ -317,7 +317,7 @@ public final class SSEClient {
         } else if [408, 429, 500, 502, 503, 504].contains(code) {
             reconnect(failure, retryAfter: SSEConfiguration.retryAfter(response))
         } else {
-            finish(.failed(failure))
+            finish(.failed(failure), authorization: authorization)
         }
     }
 
@@ -354,11 +354,18 @@ public final class SSEClient {
     }
 
     /// 清理当前订阅后发送唯一终止通知，允许回调内再次连接。
-    /// - Parameter update: 正常关闭或最终失败。
-    private func finish(_ update: Update) {
+    /// - Parameters:
+    ///   - update: 正常关闭或最终失败。
+    ///   - authorization: 仅最终 401 需要核对被拒绝的凭证。
+    private func finish(_ update: Update, authorization: String? = nil) {
         let receive = handler
         cancel()
         if case .failed = update { state = .failed } else { state = .closed }
+        if case .failed(let failure) = update, failure.kind == .authenticationExpired,
+           #available(iOS 17, macOS 14, tvOS 17, watchOS 10, *),
+           let bound = interceptor as? SessionInterceptor {
+            bound.expire(revision: failure.authenticationRevision, authorization: authorization)
+        }
         receive?(update)
     }
 }

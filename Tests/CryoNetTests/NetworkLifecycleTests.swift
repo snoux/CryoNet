@@ -18,7 +18,7 @@ private actor TestTokens: TokenManagerProtocol {
 }
 
 /// 使用独立的 Session，无需真实服务器，不注册全局 URLProtocol。
-private final class LifecycleStub: URLProtocol {
+final class LifecycleStub: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}

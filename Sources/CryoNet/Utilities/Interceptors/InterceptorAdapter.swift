@@ -667,15 +667,24 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
 
     /// 每个请求仅重试一次，且只重试 HTTP 401。
     func retry(_ request: Request, for session: Session, dueTo error: Error, completion: @escaping (RetryResult) -> Void) {
-        guard !isRefreshRequest, request.retryCount == 0, !request.isCancelled,
+        guard !isRefreshRequest, !request.isCancelled,
               (error as? AFError)?.responseCode == 401 else {
             completion(.doNotRetry)
             return
         }
         Task {
-            let refreshed = await TokenRefreshCoordinator.shared.refresh(
-                tokenManager, authorization: request.request?.value(forHTTPHeaderField: "Authorization"),
-                session: authenticationSession, revision: authenticationContext?.revision)
+            let authorization = request.request?.value(forHTTPHeaderField: "Authorization")
+            let revision = authenticationContext?.revision
+            var refreshed = false
+            if request.retryCount == 0 {
+                refreshed = await TokenRefreshCoordinator.shared.refresh(
+                    tokenManager, authorization: authorization, session: authenticationSession, revision: revision)
+            }
+            if !refreshed, !request.isCancelled,
+               #available(iOS 17, macOS 14, tvOS 17, watchOS 10, *),
+               let bound = interceptor as? SessionInterceptor {
+                await bound.expire(revision: revision, authorization: authorization)
+            }
             completion(refreshed && !request.isCancelled ? .retry : .doNotRetry)
         }
     }

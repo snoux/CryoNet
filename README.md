@@ -2,12 +2,12 @@
 
 基于 Alamofire + SwiftyJSON 的 Swift 网络层封装，适用于 iOS/macOS/tvOS/watchOS。
 
-**2.0.0-beta.1 预发布** · [变更记录](CHANGELOG.md) · [升级迁移](#升级迁移) · [1.0.4 正式版](https://github.com/snoux/CryoNet/releases/tag/1.0.4)
+**2.0.0 预发布** · [变更记录](CHANGELOG.md) · [升级迁移](#升级迁移) · [1.0.4 正式版](https://github.com/snoux/CryoNet/releases/tag/1.0.4)
 
 本版包含不兼容的 API 调整。试用时请在 Swift Package Manager 中选择 Exact Version，或在 `Package.swift` 的依赖列表中指定精确版本。
 
 ```swift
-.package(url: "https://github.com/snoux/CryoNet.git", exact: "2.0.0-beta.1")
+.package(url: "https://github.com/snoux/CryoNet.git", exact: "2.0.0")
 ```
 
 ## 主要功能
@@ -16,6 +16,51 @@
 - 统一响应处理（`Data` / `JSON` / `Decodable` / `JSONParseable`）
 - 提供独立的批量上传与下载管理器（并发、队列、状态回调）
 - 支持单次流式响应与前台 SSE 实时订阅（自动重连、鉴权刷新、事件续传）
+
+## SwiftUI 登录会话（可选，iOS 17+）
+
+App 在主线程创建并长期持有一个 `Services`，根视图用 `RootView().environment(services.session)` 注入同一实例。登录成功后调用 `try services.didLogin(token: token)`，退出调用 `try services.logout()`。视图直接读取登录状态。
+
+```swift
+import CryoNet
+import SwiftUI
+
+@available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+@MainActor
+final class Services {
+    let session: CryoSession
+    let api: CryoNet
+
+    init() {
+        let session = CryoSession(store: KeychainTokenStore(service: "com.example.app.production"))
+        self.session = session
+        api = CryoNet {
+            $0.baseURL = "https://api.example.com"
+            $0.useSession(session)
+        }
+    }
+
+    func didLogin(token: String) throws { try session.login(token: token) }
+    func logout() throws { try session.logout() }
+}
+
+@available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+struct RootView: View {
+    @Environment(CryoSession.self) private var session
+
+    var body: some View {
+        Text(session.isLoggedIn ? "已登录" : "请登录")
+    }
+}
+```
+
+- 省略 `store` 时只存内存。钥匙串按 service 和 account（默认 session-token）区分环境，保存单个原始 Bearer Token。初始化同步恢复，恢复成功仅代表本地有凭证。读取失败可检查 `storageError`，解锁后调用 `try session.restore()`。写入或删除失败保留上次成功的会话，App 应展示错误并重试。
+- 用 `session.onLoginChange` 在主线程协调云信、推送和 SSE。设置时不会回放，启动时先读取一次 `isLoggedIn`。切换账号也会通知 true，刷新不通知。避免闭包强引用持有者，切换时取消旧订阅并清理旧账号数据。
+- `useSession` 会设置 tokenManager 和 interceptor，仅在可信 API 客户端启用。已有自定义拦截器可继续按原方式使用。刷新接口使用独立客户端，示例为 `CryoSession(store: store) { old in try await authAPI.refresh(old) }`。返回新 Token 会持久化并最多重试一次。临时失败请抛错，原请求仍报告 401，登录保留。直接调用 `refreshToken()` 失败只返回 nil。
+- HTTP 或 SSE 的 401 在没有刷新器、刷新明确返回 nil 或重试后仍被拒绝时，按请求版本与被拒凭证退出。并发刷新合并，旧登录的迟到结果失效。403 不退出。业务错误需用 `useSession(session, responseConfig: config, expiredBusinessCodes: [10001])` 显式配置成功条件、错误码提取和失效码。请按服务端约定替换示例值。会话变化以观察或回调为准。
+- 仅启用以上会话需要 iOS 17、macOS 14、tvOS 17 或 watchOS 10。其他网络接口的系统要求不变。
+
+> 2.0.0 在 GitHub 标为预发布，SwiftPM 仍按普通 2.0.0 解析。同名标签已更新。若 Package.resolved 仍锁定旧提交 `72910e9`，请对照 Release 核实完整提交。存在旧版本指纹冲突时可在核实后直接指定新 revision，保留 SwiftPM 安全检查。
 
 ## 统一失败模型与全局处理入口
 
