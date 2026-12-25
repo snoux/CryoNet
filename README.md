@@ -2,6 +2,42 @@
 
 基于 Alamofire + SwiftyJSON 的 Swift 网络层封装，适用于 iOS/macOS/tvOS/watchOS。
 
+## 2.0.0 预发布
+
+[完整文档](https://github.com/snoux/CryoNet/blob/2.0.0/README.md) · [登录会话与迁移](https://github.com/snoux/CryoNet/blob/2.0.0/README.md#登录会话) · [发布说明](https://github.com/snoux/CryoNet/releases/tag/2.0.0) · [1.0.4 正式版](https://github.com/snoux/CryoNet/tree/1.0.4)
+
+2.0.0 支持 iOS 17+、macOS 14+、tvOS 17+、watchOS 10+。通过 SwiftPM 选择精确版本 `2.0.0`，即可使用登录会话、SSE 实时订阅与统一错误处理。
+
+### 登录会话快速接入（2.0.0）
+
+在主执行器创建并持有会话，网络客户端和界面使用同一份状态。以下示例将原始 Token 保存到钥匙串，启动时自动恢复。
+
+```swift
+import CryoNet
+
+@MainActor
+final class Account {
+    let session = CryoSession(store: KeychainTokenStore(service: "com.example.app.production"))
+    lazy var api = CryoNet { [session] config in
+        config.baseURL = "https://api.example.com"
+        config.useSession(session)
+    }
+
+    func login(token: String) throws { try session.login(token: token) }
+    func logout() throws { try session.logout() }
+}
+```
+
+SwiftUI 可直接读取 `session.isLoggedIn`。UIKit 与纯 Swift 可持有 `session.observeLoginState` 返回的订阅，或遍历 `session.loginStates`。只需要内存状态时可使用 `CryoSession.shared`。
+
+从 1.x 升级时，将原来的凭证来源迁移到同一会话，并通过 `useSession` 配置响应规则。详见[升级指南](https://github.com/snoux/CryoNet/blob/2.0.0/README.md#升级迁移)。
+
+---
+
+## 1.0.4 正式版使用说明
+
+以下文档对应当前 main 分支。
+
 `CryoNet` 主要做了三件事：
 - 统一请求配置（`baseURL`、默认 `headers`、超时、token、拦截器）
 - 统一响应处理（`Data` / `JSON` / `Decodable` / `JSONParseable`）
