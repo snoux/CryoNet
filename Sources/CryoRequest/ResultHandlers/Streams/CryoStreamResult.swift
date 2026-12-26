@@ -28,7 +28,7 @@ public class CryoStreamResult {
     /// - Parameters:
     ///   - request: 已创建的 Alamofire 流请求。
     ///   - session: 请求所属会话，保持至传输结束。
-    ///   - logging: 调试日志设置，默认关闭。
+    ///   - logging: 调试日志设置，DEBUG 默认详细输出，Release 不输出。
     public init(request: DataStreamRequest, session: Session = .default, logging: CryoLogConfiguration = .init()) {
         self.request = request
         self.session = session

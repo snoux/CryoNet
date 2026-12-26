@@ -734,6 +734,7 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
                 refreshed = await TokenRefreshCoordinator.shared.refresh(
                     tokenManager, authorization: authorization, session: authenticationSession, revision: revision)
             }
+            if refreshed { authenticationContext?.markRefreshed() }
             if !refreshed, !request.isCancelled,
                let bound = interceptor as? SessionInterceptor {
                 var body = (request as? DataRequest)?.data

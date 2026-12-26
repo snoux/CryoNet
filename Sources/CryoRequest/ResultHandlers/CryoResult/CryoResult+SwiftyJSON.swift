@@ -31,9 +31,10 @@ public extension CryoResult {
         success: @escaping (T) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> CryoResult {
-        rawJSON { json in
+        readRaw({ bytes in
+            let json = try JSON(data: bytes)
             if let model = json.toModel(type, keyPath: keyPath) {
-                success(model)
+                return model
             } else {
                 let error = AFError.responseSerializationFailed(
                     reason: .decodingFailed(
@@ -44,11 +45,9 @@ public extension CryoResult {
                         )
                     )
                 )
-                failed(error)
+                throw error
             }
-        } failed: { error in
-            failed(error)
-        }
+        }, success: success, failed: failed)
         return self
     }
 
@@ -65,9 +64,10 @@ public extension CryoResult {
         success: @escaping (T) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> CryoResult {
-        rawJSON { json in
+        readRaw({ bytes in
+            let json = try JSON(data: bytes)
             if let model = json.toModel(parser: parser) {
-                success(model)
+                return model
             } else {
                 let error = AFError.responseSerializationFailed(
                     reason: .decodingFailed(
@@ -78,11 +78,9 @@ public extension CryoResult {
                         )
                     )
                 )
-                failed(error)
+                throw error
             }
-        } failed: { error in
-            failed(error)
-        }
+        }, success: success, failed: failed)
         return self
     }
 
@@ -257,45 +255,9 @@ public extension CryoResult {
         success: @escaping (T) -> Void,
         failure: @escaping (CryoFailure) -> Void
     ) -> CryoResult {
-        consumers.retainCallback()
-        request.response { response in
-            self.debugRequestLog(response.data)
-            if self.emitRecordedHTTPFailure(response, localFailure: failure) { return }
-            let originalData = response.data
-
-            guard let interceptor = self.interceptor else {
-                let missingFailure = CryoFailure(
-                    kind: .interceptorMissing,
-                    message: self.interceptorRequiredMessage,
-                    responseData: originalData
-                )
-                self.emitFailure(missingFailure, request: response.request, localFailure: failure)
-                return
-            }
-
-            switch interceptor.interceptResponse(response) {
-            case .success(let data):
-                do {
-                    let value = try transform(JSON(data: data))
-                    success(value)
-                } catch {
-                    let standardizedFailure = CryoFailure.wrapping(
-                        error,
-                        response: response.response,
-                        responseData: data,
-                        preferredKind: .decoding
-                    )
-                    self.emitFailure(standardizedFailure, request: response.request, localFailure: failure)
-                }
-            case .failure(let error):
-                let standardizedFailure = CryoFailure.wrapping(
-                    error,
-                    response: response.response,
-                    responseData: originalData
-                )
-                self.emitFailure(standardizedFailure, request: response.request, localFailure: failure)
-            }
-        }
+        handleInterceptedResponse(completeData: false, transform: {
+            try transform(JSON(data: $0))
+        }, transformErrorMessage: { $0.localizedDescription }, success: success, failure: failure)
         return self
     }
 }
@@ -321,19 +283,10 @@ public extension CryoResult {
     /// - Throws: 转换失败时抛出异常
     /// - Returns: 解码后的模型
     func rawJSONModel<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
-        let json = try await rawJSON()
-        guard let model = json.toModel(type, keyPath: keyPath) else {
-            throw AFError.responseSerializationFailed(
-                reason: .decodingFailed(
-                    error: NSError(
-                        domain: "JSONModelError",
-                        code: -1,
-                        userInfo: [NSLocalizedDescriptionKey: "SwiftyJSON转换模型失败"]
-                    )
-                )
-            )
+        try await awaitResponse { continuation in
+            _ = rawJSONModel(type, keyPath: keyPath, success: { continuation.yield($0) },
+                             failed: { continuation.finish(throwing: $0) })
         }
-        return model
     }
 
     /// await 方式，SwiftyJSON -> 单模型，支持自定义闭包
@@ -343,19 +296,10 @@ public extension CryoResult {
     /// - Throws: 转换失败时抛出异常
     /// - Returns: 解码后的模型
     func rawJSONModel<T>(parser: @escaping (JSON) -> T?) async throws -> T {
-        let json = try await rawJSON()
-        guard let model = json.toModel(parser: parser) else {
-            throw AFError.responseSerializationFailed(
-                reason: .decodingFailed(
-                    error: NSError(
-                        domain: "JSONModelError",
-                        code: -1,
-                        userInfo: [NSLocalizedDescriptionKey: "SwiftyJSON自定义解析模型失败"]
-                    )
-                )
-            )
+        try await awaitResponse { continuation in
+            _ = rawJSONModel(parser: parser, success: { continuation.yield($0) },
+                             failed: { continuation.finish(throwing: $0) })
         }
-        return model
     }
 
     /// await 方式，SwiftyJSON -> 模型数组

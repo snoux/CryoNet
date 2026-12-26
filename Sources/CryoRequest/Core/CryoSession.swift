@@ -240,6 +240,10 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
 
 /// 仅对显式绑定 CryoSession 的客户端启用失效规则。HTTP 失败在重试决策后处理。
 final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
+    // 每个请求有独立的 SessionInterceptor。只在实际清理成功后标记退出。
+    private let logLock = NSLock()
+    private var invalidated = false
+    var didInvalidate: Bool { logLock.withLock { invalidated } }
     let session: CryoSession
     let businessCodes: Set<Int>
     let statusCodes: Set<Int>
@@ -282,6 +286,7 @@ final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
               authorization == "Bearer " + token,
               !(failure.statusCode == 401 && session.refreshUnavailable),
               (try? session.invalidate(ifCurrent: revision)) == true else { return false }
+        logLock.withLock { invalidated = true }
         guard let onExpired else { return false }
         session.notifiedRevision = revision
         onExpired(failure)
@@ -290,14 +295,21 @@ final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
 
     /// 业务失败在解析完成后才可判断。未设置专属回调时保留原全局回调时序。
     override func handleFailure(_ failure: CryoFailure, request: URLRequest?) {
+        handleFailure(failure, request: request, afterDecision: {})
+    }
+
+    /// 业务失效可能异步清理会话，日志必须等凭证核对完成再判断是否退出。
+    func handleFailure(_ failure: CryoFailure, request: URLRequest?, afterDecision: @escaping @Sendable () -> Void) {
         guard failure.kind == .business, matches(failure) else {
             super.handleFailure(failure, request: request)
+            afterDecision()
             return
         }
         if onExpired == nil { super.handleFailure(failure, request: request) }
         Task { @MainActor in
             let consumed = self.expire(failure, authorization: request?.value(forHTTPHeaderField: "Authorization"))
             if !consumed, self.onExpired != nil { self.forward(failure, request: request) }
+            afterDecision()
         }
     }
 

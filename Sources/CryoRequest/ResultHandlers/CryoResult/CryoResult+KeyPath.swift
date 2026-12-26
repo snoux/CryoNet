@@ -108,7 +108,7 @@ public extension CryoResult {
 
     private func selected<T>(_ path: String?, transform: @escaping (Data) throws -> T,
                              success: @escaping (T) -> Void, failure: @escaping (CryoFailure) -> Void) -> Self {
-        handleInterceptedResponse(completeData: false, transform: {
+        handleInterceptedResponse(completeData: false, path: path, transform: {
             try transform(BusinessPath.select($0, path: path))
         }, transformErrorMessage: { $0.localizedDescription }, success: success, failure: failure)
         return self

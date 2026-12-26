@@ -180,7 +180,7 @@ public actor CryoDownloadManager {
     ///   - headers: 全局请求头
     ///   - interceptor: 业务拦截器
     ///   - session: 请求会话，建议与 CryoRequest 配置共用。
-    ///   - logging: 调试日志配置，默认关闭。
+    ///   - logging: 调试日志配置，DEBUG 默认详细输出，Release 不输出。
     ///   - tokenManager: Token 管理
     ///
     /// - Note:
@@ -653,7 +653,6 @@ public actor CryoDownloadManager {
         running.remove(id)
         pendingQueue.removeAll { $0 == id }
         let context = authenticationContexts.removeValue(forKey: id)
-        if let request = task.response { logging.write(request, started: started) }
         do {
             let file = try response.result.get()
             if files.fileExists(atPath: task.destination.path) {
@@ -663,6 +662,7 @@ public actor CryoDownloadManager {
             }
             task.progress = 1
             task.state = .completed
+            if let request = task.response { logging.write(request, started: started) }
         } catch {
             let cancelled = response.error?.isExplicitlyCancelledError == true ||
                 (response.error?.underlyingError as? URLError)?.code == .cancelled
@@ -673,6 +673,10 @@ public actor CryoDownloadManager {
                let handle = try? FileHandle(forReadingFrom: staging) {
                 defer { try? handle.close() }
                 body = try? handle.read(upToCount: 65536)
+            }
+            if let request = task.response, !cancelled {
+                logging.write(request, started: started, data: body,
+                              failure: .wrapping(error, response: response.response, responseData: body))
             }
             notifyGlobalFailure(error: error, response: response.response, responseData: body,
                                 request: response.request, context: context,

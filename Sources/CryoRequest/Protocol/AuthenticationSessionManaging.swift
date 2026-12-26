@@ -146,6 +146,9 @@ public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionM
 /// 为请求保存认证 revision 的内部线程安全上下文。
 final class RequestAuthenticationContext: @unchecked Sendable {
     private let lock = NSLock()
+    private var refreshed = false
+    var didRefresh: Bool { lock.withLock { refreshed } }
+    func markRefreshed() { lock.withLock { refreshed = true } }
     private var storedRevision: UUID?
     private var finalHTTPFailure: (failure: CryoFailure, consumed: Bool)?
 

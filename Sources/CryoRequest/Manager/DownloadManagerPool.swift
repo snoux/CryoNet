@@ -13,7 +13,7 @@ public actor CryoDownloadManagerPool {
     ///   - interceptor: 首次创建时使用的请求拦截器。
     ///   - tokenManager: 当前账号的凭证管理器，传入相同实例以合并并发刷新。
     ///   - session: 首次创建时使用的会话，默认 Session.default。
-    ///   - logging: 首次创建时使用的日志配置，默认关闭。
+    ///   - logging: 首次创建时使用的日志配置，DEBUG 默认详细输出，Release 不输出。
     /// - Returns: CryoDownloadManager 实例
     public func manager(for identifier: String, maxConcurrentDownloads: Int = 3,
                         session: Session = .default, interceptor: CryoRequestIntercepting? = nil,

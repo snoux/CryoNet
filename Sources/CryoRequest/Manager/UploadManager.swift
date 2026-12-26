@@ -257,7 +257,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     ///   - maxConcurrentUploads: 最大并发上传数
     ///   - interceptor: 必须继承自DefaultInterceptor
     ///   - session: 请求会话，建议与 CryoRequest 配置共用。
-    ///   - logging: 调试日志配置，默认关闭。
+    ///   - logging: 调试日志配置，DEBUG 默认详细输出，Release 不输出。
     ///   - tokenManager: Token管理器，默认DefaultTokenManager
     ///
     /// - Note: 必须正确配置 interceptor 和 Model 泛型。
@@ -597,7 +597,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
         guard attempts[id] == attempt, var task = tasks[id] else { return }
         attempts[id] = nil
         pendingQueue.removeAll { $0 == id }
-        if let request = task.response { logging.write(request, started: started, data: response.data) }
+        var logFailure: CryoFailure?
         running.remove(id)
 
         // 取消优先
@@ -623,6 +623,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
             interceptor.handleFailure(failure, request: response.request)
         } else if let recorded = task.cryoResult?.authenticationContext?.recordedHTTPFailure(status: response.response?.statusCode) {
             task.state = .failed
+            logFailure = recorded.failure
             if !recorded.consumed { interceptor.handleFailure(recorded.failure, request: response.request) }
         } else {
             // 在 actor 内同步处理业务拦截和模型解析，避免并发回调覆盖状态
@@ -641,10 +642,14 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
                     responseData: response.data,
                     authenticationRevision: task.cryoResult?.authenticationContext?.revision
                 )
+                logFailure = failure
                 interceptor.handleFailure(failure, request: response.request)
             }
         }
 
+        if let request = task.response, task.state != .cancelled {
+            logging.write(request, started: started, data: response.data, failure: logFailure)
+        }
         tasks[id] = task
         notifyTaskListUpdate()
         notifyProgressAndBatchState()

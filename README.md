@@ -4,7 +4,7 @@
 
 用 `CryoEndpoint` 定义接口，用 `API.request(...)` 发送请求，最后用 `.model(...)` 或 `.models(...)` 读取结果。`API` 是示例中的客户端变量名。
 
-[安装](#安装) · [GET 每日简报](#get-每日简报) · [传参](#传参) · [POST 提交模型](#post-提交模型) · [读取响应](#读取响应) · [配置与覆盖](#配置与覆盖)
+[安装](#安装) · [GET 每日简报](#get-每日简报) · [传参](#传参) · [POST 提交模型](#post-提交模型) · [读取响应](#读取响应) · [配置与覆盖](#配置与覆盖) · [调试日志](#调试日志)
 
 ## 安装
 
@@ -180,3 +180,36 @@ let file = CryoEndpoint(path: "/file", method: .get,
 - **请求头** 默认优先接收 JSON，也接受其他格式。单次请求可传 `headers: [.accept(.png), .cacheControl(.noCache)]`。显式 Content-Type 优先，实际参数格式由 encoding 决定。
 - **请求拦截** 将实现 `CryoRequestAdapter` 的实例赋给 `config.requestAdapter`。单个接口用 `requestAdapter: .disabled` 跳过额外适配。
 - **登录会话** 登录成功后调用 `try session.login(token: token)`，退出时调用 `try session.logout()`。页面读取同一个会话的 `isLoggedIn`。公共示例接口无需配置凭证。
+
+## 调试日志
+
+Debug 默认显示详细日志，不用给每条请求写 print。Release 构建不输出 SDK 网络日志。只想看失败时，在创建客户端时设置 `config.logging.level = .error`。
+
+| 等级 | Xcode 控制台显示什么 |
+| --- | --- |
+| `.debug` | 成功和失败详情，包括耗时、接口描述、脱敏请求头、参数和 JSON 响应 |
+| `.info` | 一行结果摘要，含方法、地址、HTTP 状态和耗时，不含参数、请求头或正文 |
+| `.error` | 只显示失败详情，主动取消的普通请求不打印 |
+| `.off` | 关闭网络日志 |
+| `.metadata` | 仅保留请求标识、主机、方法、状态码和耗时，隐藏路径 |
+
+```swift
+@MainActor
+func makeDebugClient() -> CryoRequest {
+    CryoRequest { config in
+        config.baseURL = "https://api.example.com"
+        config.logging.level = .debug
+        config.logging.showHeaders = false       // 隐藏请求头
+        config.logging.showParameters = true     // 显示查询参数和请求体
+        config.logging.showResponse = true       // 显示响应
+        config.logging.bodyLimit = 2_000         // 每段最多 2000 个字符，默认 10000
+        config.logging.sensitiveKeys = ["address", "realName"] // 额外隐藏的字段
+        config.logging.showSSEData = false       // 默认不打印事件正文
+    }
+}
+```
+
+- 普通请求按每次读取的结果记录。一次请求先读 `json()` 再读 `model(...)` 会有两条日志。HTTP 200 仍可能是业务失败或解码失败。模型不匹配时可查看目标类型和字段路径，例如 `list[0].id`。
+- 只有确认当前凭证失效且已退出时才显示登录失效。游客请求收到 401 仍显示 HTTP 错误。
+- 非 JSON 正文、二进制文件和超过 256 KiB 的正文只显示字节数。SSE 开启事件正文后也只预览 JSON。单次流不打印原始数据块。
+- SDK 会隐藏常见的密码、Token、Cookie 等字段，但无法识别任意路径、自由文本或自定义字段中的隐私。调试敏感接口请使用 `.metadata` 或 `.off`，分享日志前请先检查内容。

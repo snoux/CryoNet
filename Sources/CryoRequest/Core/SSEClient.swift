@@ -204,6 +204,7 @@ public final class CryoSSEClient {
     /// - Parameter receive: 按接收顺序执行的通知闭包。引用持有者时请使用弱引用。
     public func connect(_ receive: @escaping @MainActor (Update) -> Void) {
         guard handler == nil else { return }
+        logging.sse("正在连接 " + logging.safeURL(try? prepared.asURLRequest().url))
         handler = receive
         refreshed = false
         retries = 0
@@ -280,7 +281,6 @@ public final class CryoSSEClient {
     private func open(_ input: URLRequest) {
         let decoder = SSEDecoder(SSEParser(lastID: lastEventID, configuration: configuration))
         let queue = DispatchQueue(label: "CryoRequest.SSE.decoder", qos: .userInitiated)
-        let started = ProcessInfo.processInfo.systemUptime
         let stream = session.streamRequest(input).redirect(using: OriginRedirect(upstream: session.redirectHandler))
         request = stream
         stream.onHTTPResponse(on: .main) { [weak self, weak stream] response, disposition in
@@ -289,7 +289,6 @@ public final class CryoSSEClient {
                     disposition(.cancel)
                     return
                 }
-                self.logging.write(stream, started: started)
                 if self.interceptor is SessionInterceptor, !(200..<300).contains(response.statusCode) {
                     disposition(.allow)
                     return
@@ -303,6 +302,7 @@ public final class CryoSSEClient {
                 self.refreshed = false
                 self.state = .connected
                 disposition(.allow)
+                self.logging.sse("连接成功 HTTP 200")
                 self.handler?(.connected)
             }
         }.responseStream(on: queue) { [weak self, weak stream] chunk in
@@ -347,6 +347,7 @@ public final class CryoSSEClient {
             case .cursor(let id): lastEventID = id
             case .event(let event):
                 retries = 0
+                logging.sse("收到事件", event: event)
                 handler?(.event(event))
             case .overflow:
                 finish(.failed(CryoFailure(kind: .decoding, message: "SSE 行或事件超过字节上限")))
@@ -408,6 +409,7 @@ public final class CryoSSEClient {
         let delay = max(retryAfter, min(configuration.maximumDelay, jittered))
         retries += 1
         start(after: delay)
+        logging.sse("等待 \\(delay) 秒，第 \\(retries) 次重连", failure: failure)
         handler?(.reconnecting(delay, failure))
     }
 
@@ -423,6 +425,11 @@ public final class CryoSSEClient {
            let bound = interceptor as? SessionInterceptor {
             bound.expire(failure, authorization: authorization)
         }
+        if case .failed(let failure) = update {
+            let expired = (interceptor as? SessionInterceptor)?.didInvalidate == true
+            logging.sse(expired ? "登录失效，已退出登录" : "连接失败", failure: failure)
+        }
+        else { logging.sse("订阅结束") }
         receive?(update)
     }
 }

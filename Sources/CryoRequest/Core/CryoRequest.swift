@@ -7,7 +7,7 @@ import Alamofire
 public struct CryoRequestConfiguration: Sendable {
     /// 普通请求、单次流与 SSE 共用的会话。
     public var session: Session
-    /// 默认关闭。仅 DEBUG 构建会输出经过脱敏的请求日志。
+    /// DEBUG 默认显示详细日志，Release 不输出网络日志。
     public var logging = CryoLogConfiguration()
     /// 基础 URL
     public var baseURL: String
@@ -136,7 +136,7 @@ public extension CryoRequest {
             .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
             .validate()
         if !config.session.startRequestsImmediately { request.resume() }
-        return CryoResult(request: request, session: config.session, logging: config.logging,
+        return CryoResult(request: request, session: config.session, logging: config.logging.scoped(to: endpoint),
                           interceptor: policy.response, authenticationContext: policy.context)
     }
 
@@ -170,6 +170,6 @@ public extension CryoRequest {
             .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
             .validate(statusCode: 200..<300)
         if !config.session.startRequestsImmediately { request.resume() }
-        return CryoStreamResult(request: request, session: config.session, logging: config.logging)
+        return CryoStreamResult(request: request, session: config.session, logging: config.logging.scoped(to: endpoint))
     }
 }

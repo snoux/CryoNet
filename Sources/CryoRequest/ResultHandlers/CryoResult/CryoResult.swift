@@ -45,9 +45,16 @@ public struct CryoResult: Sendable {
         self.authenticationContext = authenticationContext
     }
 
-    /// 只传递原始响应给统一脱敏器，避免在解析失败时打印错误中的敏感值。
-    func debugRequestLog(_ data: Data?) {
-        logging.write(request, started: started, data: data)
+    /// 每个读取操作以最终解析结果记一条日志。展示原始响应，避免丢失包装层中的字段名。
+    func logResult(_ failure: CryoFailure? = nil, model: Any.Type? = nil, path: String? = nil) {
+        #if DEBUG
+        guard logging.level != .off else { return }
+        let bound = interceptor as? SessionInterceptor
+        logging.write(request, started: started, data: request.data, failure: failure,
+                      model: model.map { String(describing: $0) }, path: path,
+                      expired: bound?.didInvalidate == true && failure.map { bound?.matches($0) == true } == true,
+                      refreshed: authenticationContext?.didRefresh == true)
+        #endif
     }
 }
 
@@ -96,14 +103,7 @@ extension CryoResult {
         success: @escaping (Data) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> Self {
-        handleResponse { response in
-            switch response.result {
-            case .success(let data):
-                success(data)
-            case .failure(let error):
-                failed(error)
-            }
-        }
+        readRaw({ $0 }, success: success, failed: failed)
         return self
     }
 
@@ -117,20 +117,7 @@ extension CryoResult {
         success: @escaping (JSON) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> Self {
-        handleResponse { response in
-            switch response.result {
-            case .success(let data):
-                do {
-                    let json = try JSON(data: data)
-                    success(json)
-                } catch {
-                    let jsonError = GenericCryoError(error)
-                    failed(jsonError)
-                }
-            case .failure(let error):
-                failed(error)
-            }
-        }
+        readRaw({ try JSON(data: $0) }, success: success, failed: failed)
         return self
     }
 
@@ -146,22 +133,7 @@ extension CryoResult {
         success: @escaping (T) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> Self {
-        handleResponse { response in
-            switch response.result {
-            case .success(let data):
-                do {
-                    let model = try JSONDecoder().decode(T.self, from: data)
-                    success(model)
-                } catch let error as DecodingError {
-                    failed(error)
-                } catch {
-                    let genericError = GenericCryoError(error)
-                    failed(genericError)
-                }
-            case .failure(let error):
-                failed(error)
-            }
-        }
+        readRaw({ try JSONDecoder().decode(T.self, from: $0) }, success: success, failed: failed)
         return self
     }
 
@@ -177,22 +149,7 @@ extension CryoResult {
         success: @escaping ([T]) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> Self {
-        handleResponse { response in
-            switch response.result {
-            case .success(let data):
-                do {
-                    let modelArray = try JSONDecoder().decode([T].self, from: data)
-                    success(modelArray)
-                } catch let error as DecodingError {
-                    failed(error)
-                } catch {
-                    let genericError = GenericCryoError(error)
-                    failed(genericError)
-                }
-            case .failure(let error):
-                failed(error)
-            }
-        }
+        readRaw({ try JSONDecoder().decode([T].self, from: $0) }, success: success, failed: failed)
         return self
     }
 }
@@ -210,16 +167,24 @@ extension CryoResult {
     /// - Parameters:
     ///   - failure: 已标准化的统一失败信息。
     ///   - request: 发生失败的 URL 请求。
+    ///   - model: 解码目标类型。
+    ///   - path: 从业务数据选择节点的路径。
     ///   - localFailure: 当前请求的可选局部失败回调。
     func emitFailure(
         _ failure: CryoFailure,
         request: URLRequest?,
+        model: Any.Type? = nil, path: String? = nil,
         localFailure: @escaping (CryoFailure) -> Void
     ) {
         let enrichedFailure = failure.attachingAuthenticationRevision(
             authenticationContext?.revision
         )
-        (interceptor as? CryoFailureHandling)?.handleFailure(enrichedFailure, request: request)
+        if let bound = interceptor as? SessionInterceptor, enrichedFailure.kind == .business {
+            bound.handleFailure(enrichedFailure, request: request) { self.logResult(enrichedFailure) }
+        } else {
+            (interceptor as? CryoFailureHandling)?.handleFailure(enrichedFailure, request: request)
+            logResult(enrichedFailure, model: model, path: path)
+        }
         localFailure(enrichedFailure)
     }
 
@@ -230,12 +195,14 @@ extension CryoResult {
         if !recorded.consumed {
             (interceptor as? CryoFailureHandling)?.handleFailure(recorded.failure, request: response.request)
         }
+        logResult(recorded.failure)
         localFailure(recorded.failure)
         return true
     }
 
     /// 统一执行拦截器响应、数据转换和失败分发。
     /// - Parameters:
+    ///   - path: 解码路径，便于定位数组中的错误字段。
     ///   - completeData: 是否使用拦截器的完整响应体处理方式。
     ///   - transform: 将拦截器返回的 `Data` 转换为目标类型。
     ///   - transformErrorMessage: 为转换错误生成对外文案。
@@ -243,6 +210,7 @@ extension CryoResult {
     ///   - failure: 当前请求的可选局部失败回调。
     func handleInterceptedResponse<T>(
         completeData: Bool,
+        path: String? = nil,
         transform: @escaping (Data) throws -> T,
         transformErrorMessage: @escaping (Error) -> String,
         success: @escaping (T) -> Void,
@@ -250,7 +218,6 @@ extension CryoResult {
     ) {
         consumers.retainCallback()
         request.response { response in
-            self.debugRequestLog(response.data)
             if self.emitRecordedHTTPFailure(response, localFailure: failure) { return }
             let originalData = response.data
             let urlRequest = response.request ?? self.request.request
@@ -262,7 +229,7 @@ extension CryoResult {
                     statusCode: response.response?.statusCode,
                     responseData: originalData
                 )
-                self.emitFailure(missingFailure, request: urlRequest, localFailure: failure)
+                self.emitFailure(missingFailure, request: urlRequest, model: T.self, path: path, localFailure: failure)
                 return
             }
 
@@ -274,6 +241,7 @@ extension CryoResult {
             case .success(let data):
                 do {
                     let value = try transform(data)
+                    self.logResult()
                     success(value)
                 } catch {
                     let errorMessage = transformErrorMessage(error)
@@ -284,7 +252,7 @@ extension CryoResult {
                         responseData: data,
                         underlyingError: error
                     )
-                    self.emitFailure(decodingFailure, request: urlRequest, localFailure: failure)
+                    self.emitFailure(decodingFailure, request: urlRequest, model: T.self, path: path, localFailure: failure)
                 }
             case .failure(let error):
                 let standardizedFailure = CryoFailure.wrapping(
@@ -292,7 +260,7 @@ extension CryoResult {
                     response: response.response,
                     responseData: originalData
                 )
-                self.emitFailure(standardizedFailure, request: urlRequest, localFailure: failure)
+                self.emitFailure(standardizedFailure, request: urlRequest, model: T.self, path: path, localFailure: failure)
             }
         }
     }
@@ -342,71 +310,51 @@ extension CryoResult {
 // MARK: - 辅助功能
 
 extension CryoResult {
-    /// 处理响应回调，封装 responseData
-    /// - Parameter completion: 回调闭包
-    private func handleResponse(
-        completion: @escaping (AFDataResponse<Data>) -> Void
-    ) {
+    /// HTTP 校验完成后执行原文转换。转换失败只走原文错误回调。
+    func readRaw<T>(_ transform: @escaping (Data) throws -> T, success: @escaping (T) -> Void,
+                    failed: @escaping (CryoError) -> Void) {
         consumers.retainCallback()
         request.responseData { response in
-            self.debugRequestLog(response.data)
-            completion(response)
-        }
-    }
-}
-
-// MARK: - 直接处理数据 Async 扩展
-
-extension CryoResult {
-    /// 异步获取原始 Data 数据
-    /// - Returns: Data
-    public func rawData() async throws -> Data {
-        return try await awaitResponse { continuation in
-            rawData { data in
-                continuation.yield(data)
-            } failed: { error in
-                continuation.finish(throwing: error)
+            do {
+                let value = try transform(response.result.get())
+                self.logResult()
+                success(value)
+            } catch {
+                let failure = CryoFailure.wrapping(error, response: response.response, responseData: response.data,
+                                                  preferredKind: response.error == nil ? .decoding : nil)
+                self.logResult(failure, model: T.self)
+                failed((error as? CryoError) ?? GenericCryoError(error))
             }
         }
     }
 
-    /// 异步获取 SwiftyJSON 对象
-    /// - Returns: JSON
+    /// 复用回调版的转换逻辑和日志时机。
+    func readRawAsync<T>(_ transform: @escaping (Data) throws -> T) async throws -> T {
+        try await awaitResponse { continuation in
+            readRaw(transform, success: { continuation.yield($0) }, failed: { continuation.finish(throwing: $0) })
+        }
+    }
+}
+
+extension CryoResult {
+    /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
+    public func rawData() async throws -> Data {
+        try await readRawAsync { $0 }
+    }
+
+    /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
     public func rawJSON() async throws -> JSON {
-        let data = try await rawData()
-        do {
-            return try JSON(data: data)
-        } catch {
-            throw GenericCryoError(error)
-        }
+        try await readRawAsync { try JSON(data: $0) }
     }
 
-    /// 异步解码模型
-    /// - Parameter type: 模型类型
-    /// - Returns: 解码后的模型
+    /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
     public func rawModel<T: Decodable>(_ type: T.Type) async throws -> T {
-        let data = try await rawData()
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch let decodingError as DecodingError {
-            throw decodingError
-        } catch {
-            throw GenericCryoError(error)
-        }
+        try await readRawAsync { try JSONDecoder().decode(T.self, from: $0) }
     }
 
-    /// 异步解码模型数组
-    /// - Parameter type: 模型类型
-    /// - Returns: 解码后的模型数组
+    /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
     public func rawModels<T: Decodable>(_ type: T.Type) async throws -> [T] {
-        let data = try await rawData()
-        do {
-            return try JSONDecoder().decode([T].self, from: data)
-        } catch let decodingError as DecodingError {
-            throw decodingError
-        } catch {
-            throw GenericCryoError(error)
-        }
+        try await readRawAsync { try JSONDecoder().decode([T].self, from: $0) }
     }
 }
 
