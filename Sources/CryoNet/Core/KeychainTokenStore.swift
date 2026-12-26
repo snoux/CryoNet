@@ -7,7 +7,7 @@ func isValidSessionToken(_ value: String) -> Bool {
 }
 
 /// 可选的会话持久化后端。实现应在失败时抛错，保留上一次成功的值。
-public protocol SessionTokenStoring: Sendable {
+public protocol CryoTokenStoring: Sendable {
     /// 未保存凭据时返回 nil。
     func load() throws -> String?
     /// 原位保存新凭据。
@@ -18,7 +18,7 @@ public protocol SessionTokenStoring: Sendable {
 }
 
 /// 仅本机解锁时可访问，禁止 iCloud 同步。按服务和账号隔离会话。
-public struct KeychainTokenStore: SessionTokenStoring {
+public struct CryoKeychainStore: CryoTokenStoring {
     /// 钥匙串操作错误，不携带凭据内容。
     public enum StoreError: Error {
         /// Token 无效或已有条目无法解码。

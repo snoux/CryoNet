@@ -4,7 +4,7 @@ import Alamofire
 
 // MARK: - 自定义 ParameterEncoding
 
-/// `CustomParameterEncoding` 允许您定义和使用自定义的参数编码逻辑。
+/// `CryoCustomParameterEncoding` 允许您定义和使用自定义的参数编码逻辑。
 ///
 /// 此结构体遵循 Alamofire 的 `ParameterEncoding` 协议，使得您可以将任何自定义的参数编码行为
 /// 集成到 Alamofire 的请求流程中。这对于处理非标准或特定于业务的请求体格式非常有用。
@@ -12,7 +12,7 @@ import Alamofire
 /// ### 使用示例
 /// ```swift
 /// // 示例：一个简单的自定义编码，将参数编码为 URL 查询字符串，即使是 POST 请求
-/// let customURLEncoding = CustomParameterEncoding { urlRequest, parameters in
+/// let customURLEncoding = CryoCustomParameterEncoding { urlRequest, parameters in
 ///     var mutableRequest = try urlRequest.asURLRequest()
 ///     guard let parameters = parameters else { return mutableRequest }
 ///
@@ -24,7 +24,7 @@ import Alamofire
 ///
 /// // 在请求中使用自定义编码
 /// AF.request("https://api.example.com/data", method: .post, parameters: ["id": 123], encoding: customURLEncoding)
-///     .responseJSON { response in
+///     .rawJSON { response in
 ///         debugPrint(response)
 ///     }
 /// ```
@@ -34,18 +34,18 @@ import Alamofire
 ///   - 通常情况下，您会通过 ``CryoParameterEncoder/custom(_:)`` 枚举成员来使用此自定义编码。
 ///
 /// - SeeAlso: ``CryoParameterEncoder``, ``CryoParameterEncoder/custom(_:)``
-public struct CustomParameterEncoding: ParameterEncoding {
+public struct CryoCustomParameterEncoding: ParameterEncoding {
     /// 编码闭包，定义了如何将 `URLRequestConvertible` 和 `Parameters` 转换为 `URLRequest`。
     private let encodingClosure: @Sendable (any URLRequestConvertible, Parameters?) throws -> URLRequest
 
-    /// 初始化 `CustomParameterEncoding` 实例。
+    /// 初始化 `CryoCustomParameterEncoding` 实例。
     ///
     /// - Parameter encoding: 一个 `@Sendable` 闭包，它接收一个 `URLRequestConvertible` 和一个可选的 `Parameters` 字典，
     ///   并返回一个经过编码的 `URLRequest`。此闭包将定义实际的参数编码逻辑。
     ///
     /// ### 使用示例
     /// ```swift
-    /// let myCustomEncoding = CustomParameterEncoding { urlRequest, parameters in
+    /// let myCustomEncoding = CryoCustomParameterEncoding { urlRequest, parameters in
     ///     // 实现您的自定义编码逻辑
     ///     var request = try urlRequest.asURLRequest()
     ///     // ... 对 request 和 parameters 进行处理 ...
@@ -96,11 +96,11 @@ public struct CustomParameterEncoding: ParameterEncoding {
 ///     return request
 /// }
 ///
-/// // 在 RequestModel 中使用
-/// // let requestModel = RequestModel(path: "/api/data", encoding: .jsonDefault)
+/// // 在 CryoEndpoint 中使用
+/// // let requestModel = CryoEndpoint(path: "/api/data", encoding: .jsonDefault)
 /// ```
 ///
-/// - SeeAlso: ``CustomParameterEncoding``, ``RequestModel``
+/// - SeeAlso: ``CryoCustomParameterEncoding``, ``CryoEndpoint``
 public enum CryoParameterEncoder: Sendable {
     /// 默认 URL 编码方式，参数通常以 `key=value&key2=value2` 的形式附加到 URL 上。
     case urlDefault
@@ -127,7 +127,7 @@ public enum CryoParameterEncoder: Sendable {
     /// // encodingInstance 现在是 Alamofire.JSONEncoding.default
     /// ```
     ///
-    /// - SeeAlso: ``CustomParameterEncoding``
+    /// - SeeAlso: ``CryoCustomParameterEncoding``
     func getEncoding() -> ParameterEncoding {
         switch self {
         case .urlDefault:
@@ -141,7 +141,7 @@ public enum CryoParameterEncoder: Sendable {
         case .jsonPrettyPrinted:
             return JSONEncoding.prettyPrinted
         case .custom(let encoding):
-            return CustomParameterEncoding(encoding: encoding)
+            return CryoCustomParameterEncoding(encoding: encoding)
         }
     }
 }

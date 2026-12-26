@@ -3,7 +3,7 @@ import Alamofire
 @testable import CryoNet
 
 /// 测试用拦截器，记录统一全局失败入口收到的内容。
-private final class FailureObservingInterceptor: DefaultInterceptor, @unchecked Sendable {
+private final class FailureObservingInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
     private(set) var receivedFailure: CryoFailure?
     private(set) var receivedRequest: URLRequest?
 
@@ -30,7 +30,7 @@ private final class ResponseStub: URLProtocol {
 }
 
 final class CryoNetTests: XCTestCase {
-    private struct Item: Codable, JSONParseable, Sendable {
+    private struct Item: Codable, CryoJSONParseable, Sendable {
         let id: Int
     }
 
@@ -50,16 +50,16 @@ final class CryoNetTests: XCTestCase {
         }
         func result(_ path: String) -> CryoResult {
             CryoResult(request: session.request("https://example.invalid/" + path),
-                       interceptor: DefaultInterceptor())
+                       interceptor: CryoDefaultInterceptor())
         }
-        result("item").interceptModel(type: Item.self) { check($0.id) }
-        result("item").interceptModelCompleteData(type: Item.self) { check($0.id) }
-        result("item").interceptJSON { check($0["id"].int) }
-        result("list").interceptModelArray(type: Item.self) { check($0.first?.id) }
-        result("item").interceptJSONModel(type: Item.self) { check($0.id) }
-        result("list").interceptJSONModelArray(type: Item.self) { check($0.first?.id) }
-        result("item").interceptJSONModel(parser: { $0["id"].int }) { check($0) }
-        result("list").interceptJSONModelArray(parser: { $0["id"].int }) { check($0.first) }
+        result("item").model(Item.self) { check($0.id) }
+        result("item").fullModel(Item.self) { check($0.id) }
+        result("item").fullJSON { check($0["id"].int) }
+        result("list").models(Item.self) { check($0.first?.id) }
+        result("item").jsonModel(Item.self) { check($0.id) }
+        result("list").jsonModels(Item.self) { check($0.first?.id) }
+        result("item").jsonModel(parser: { $0["id"].int }) { check($0) }
+        result("list").jsonModels(parser: { $0["id"].int }) { check($0.first) }
         withExtendedLifetime(session) { wait(for: [done], timeout: 3) }
     }
 
@@ -67,14 +67,14 @@ final class CryoNetTests: XCTestCase {
         let session = stubSession()
         let global = expectation(description: "省略局部回调时全局仍收到业务错误")
         let local = expectation(description: "未配置拦截器时收到结构化错误")
-        let interceptor = DefaultInterceptor(isSuccess: { _ in false }, handleFailure: { failure, _ in
+        let interceptor = CryoDefaultInterceptor(isSuccess: { _ in false }, handleFailure: { failure, _ in
             XCTAssertEqual(failure.kind, .business)
             global.fulfill()
         })
         CryoResult(request: session.request("https://example.invalid/item"), interceptor: interceptor)
-            .interceptModel(type: Item.self) { _ in XCTFail("不应成功") }
+            .model(Item.self) { _ in XCTFail("不应成功") }
         CryoResult(request: session.request("https://example.invalid/item"))
-            .interceptJSONModel(type: Item.self) { _ in
+            .jsonModel(Item.self) { _ in
                 XCTFail("不应成功")
             } failure: { failure in
                 XCTAssertEqual(failure.kind, .interceptorMissing)
@@ -85,13 +85,13 @@ final class CryoNetTests: XCTestCase {
 
 
     func testRequestModelDefaultOvertimeIsZero() {
-        let model = RequestModel(path: "/ping")
-        XCTAssertEqual(model.overtime, 0)
+        let model = CryoEndpoint(path: "/ping")
+        XCTAssertEqual(model.timeout, 0)
         XCTAssertEqual(model.method, HTTPMethod.post)
     }
 
     func testDefaultTokenManagerCanClearToken() async {
-        let tokenManager = DefaultTokenManager(token: "token")
+        let tokenManager = CryoDefaultTokenManager(token: "token")
 
         await tokenManager.clearToken()
         let token = await tokenManager.getToken()
@@ -100,8 +100,8 @@ final class CryoNetTests: XCTestCase {
     }
 
     func testDefaultInterceptorDoesNotInjectEmptyToken() async {
-        let interceptor = DefaultInterceptor()
-        let tokenManager = DefaultTokenManager(token: "")
+        let interceptor = CryoDefaultInterceptor()
+        let tokenManager = CryoDefaultTokenManager(token: "")
         let url = URL(string: "https://example.com")!
 
         let request = await interceptor.interceptRequest(
@@ -113,7 +113,7 @@ final class CryoNetTests: XCTestCase {
     }
 
     func testDownloadPauseDoesNotChangeIdleTaskState() async {
-        let manager = DownloadManager()
+        let manager = CryoDownloadManager()
         let id = await manager.addTask(pathOrURL: "https://example.com/file.txt")
 
         await manager.pauseTask(id: id)
@@ -123,7 +123,7 @@ final class CryoNetTests: XCTestCase {
     }
 
     func testInvalidDownloadURLDoesNotCrashAndMarksFailed() async {
-        let manager = DownloadManager()
+        let manager = CryoDownloadManager()
         let id = await manager.addTask(pathOrURL: "")
         let task = await manager.getTaskInfo(id: id)
 
@@ -131,7 +131,7 @@ final class CryoNetTests: XCTestCase {
     }
 
     func testDefaultInterceptorReturnsHTTPErrorForNon2xxResponse() throws {
-        let interceptor = DefaultInterceptor()
+        let interceptor = CryoDefaultInterceptor()
         let body = Data(#"{"message":"not found"}"#.utf8)
         let response = try makeResponse(statusCode: 404, data: body)
 
@@ -143,7 +143,9 @@ final class CryoNetTests: XCTestCase {
         let nsError = error as NSError
         XCTAssertEqual(nsError.domain, "ClientError")
         XCTAssertEqual(nsError.code, 404)
-        XCTAssertEqual(nsError.localizedDescription, "资源未找到")
+        XCTAssertEqual(nsError.localizedDescription, "not found")
+        let fallback = interceptor.handleHTTPStatusCode(404, data: Data("{}".utf8))
+        XCTAssertEqual(fallback?.localizedDescription, "资源未找到")
         XCTAssertEqual(nsError.userInfo["statusCode"] as? Int, 404)
         XCTAssertEqual(nsError.userInfo["responseData"] as? Data, body)
         XCTAssertNotNil(nsError.userInfo[NSUnderlyingErrorKey] as? AFError)
@@ -159,7 +161,7 @@ final class CryoNetTests: XCTestCase {
     }
 
     func testDefaultInterceptorContinuesNormalFlowFor2xxResponse() throws {
-        let interceptor = DefaultInterceptor()
+        let interceptor = CryoDefaultInterceptor()
         let body = Data(#"{"message":"ok"}"#.utf8)
         let response = try makeResponse(statusCode: 200, data: body, validationError: false)
 
@@ -197,7 +199,7 @@ final class CryoNetTests: XCTestCase {
 
     func testConvenienceInitializerInvokesFailureHandler() {
         let expectation = expectation(description: "便捷初始化的全局失败闭包已执行")
-        let interceptor = DefaultInterceptor(handleFailure: { failure, request in
+        let interceptor = CryoDefaultInterceptor(handleFailure: { failure, request in
             XCTAssertEqual(failure.kind, .http)
             XCTAssertEqual(failure.statusCode, 503)
             XCTAssertEqual(request?.url?.absoluteString, "https://example.com/news")
@@ -216,7 +218,7 @@ final class CryoNetTests: XCTestCase {
     }
 
     func testBusinessFailureExtractsBusinessCode() throws {
-        let interceptor = DefaultInterceptor(
+        let interceptor = CryoDefaultInterceptor(
             isSuccess: { _ in false },
             extractFailureReason: { json, _ in json["message"].string },
             extractBusinessCode: { json, _ in json["code"].int }
@@ -241,7 +243,7 @@ final class CryoNetTests: XCTestCase {
 
     func testAuthenticationSessionAllowsOnlyOneConcurrentLogout() async {
         let revision = UUID()
-        let manager = DefaultAuthenticationSessionManager(
+        let manager = CryoDefaultAuthenticationSessionManager(
             initialState: .authenticated,
             initialRevision: revision
         )
@@ -260,7 +262,7 @@ final class CryoNetTests: XCTestCase {
 
     func testAuthenticationSessionRejectsStaleRevisionAfterNewLogin() async {
         let oldRevision = UUID()
-        let manager = DefaultAuthenticationSessionManager(
+        let manager = CryoDefaultAuthenticationSessionManager(
             initialState: .authenticated,
             initialRevision: oldRevision
         )
@@ -277,9 +279,9 @@ final class CryoNetTests: XCTestCase {
     }
 
     func testAuthenticationSessionRestoresFromInitialToken() async {
-        let tokenManager = DefaultTokenManager(token: "persisted-token")
+        let tokenManager = CryoDefaultTokenManager(token: "persisted-token")
 
-        let manager = await DefaultAuthenticationSessionManager.restore(
+        let manager = await CryoDefaultAuthenticationSessionManager.restore(
             using: tokenManager
         )
         let snapshot = await manager.snapshot()
@@ -288,7 +290,7 @@ final class CryoNetTests: XCTestCase {
     }
 
     func testAuthenticationSessionConvenienceInitializerAndFailureLogout() async {
-        let manager = DefaultAuthenticationSessionManager(isAuthenticated: true)
+        let manager = CryoDefaultAuthenticationSessionManager(isAuthenticated: true)
         let snapshot = await manager.snapshot()
         let failure = CryoFailure(
             kind: .authenticationExpired,
@@ -326,7 +328,7 @@ final class CryoNetTests: XCTestCase {
 
     func testInterceptorAdapterCapturesAuthenticationRevisionDuringAdapt() async throws {
         let revision = UUID()
-        let authenticationSession = DefaultAuthenticationSessionManager(
+        let authenticationSession = CryoDefaultAuthenticationSessionManager(
             initialState: .authenticated,
             initialRevision: revision
         )

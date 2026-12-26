@@ -5,7 +5,7 @@ import SwiftyJSON
 // MARK: - 默认响应结构配置
 
 /// 默认响应结构配置，提供闭包默认实现。
-open class DefaultResponseStructure: ResponseStructureConfig, @unchecked Sendable {
+open class CryoDefaultResponseConfiguration: CryoResponseConfigurable, @unchecked Sendable {
     public init() {}
 
     /// 判断响应是否成功
@@ -22,7 +22,7 @@ open class DefaultResponseStructure: ResponseStructureConfig, @unchecked Sendabl
 
     /// 业务失败原因提取，可重写。
     ///
-    /// - Note: 绑定 CryoSession 后也用于非 2xx 的 JSON 错误正文。
+    /// - Note: 也用于非 2xx 的 JSON 错误正文。
     open func extractFailureReason(from json: JSON, originalData: Data) -> String? {
         let commonKeys = ["message", "msg", "error", "reason", "detail"]
         for key in commonKeys {
@@ -43,13 +43,13 @@ open class DefaultResponseStructure: ResponseStructureConfig, @unchecked Sendabl
 
 // MARK: - 便捷配置结构体
 
-/// `ResponseConfig` 响应结构配置结构体，支持闭包式快速配置，无需创建类。
+/// `CryoResponseConfiguration` 响应结构配置结构体，支持闭包式快速配置，无需创建类。
 ///
 /// 通过闭包方式自定义数据提取和成功判断逻辑，简化配置过程。
 ///
 /// ### 使用示例
 /// ```swift
-/// let responseConfig = ResponseConfig(
+/// let responseConfig = CryoResponseConfiguration(
 ///     extractData: { json, originalData in
 ///         JSON.extractDataFromJSON(json["result"], originalData: originalData)
 ///     },
@@ -61,7 +61,14 @@ open class DefaultResponseStructure: ResponseStructureConfig, @unchecked Sendabl
 ///     }
 /// )
 /// ```
-public struct ResponseConfig: ResponseStructureConfig, @unchecked Sendable {
+public struct CryoResponseConfiguration: CryoResponseConfigurable, @unchecked Sendable {
+    private(set) var isRaw = false
+    static var passthrough: Self {
+        var value = Self()
+        value.isRaw = true
+        return value
+    }
+
     /// 自定义数据提取闭包
     private let extractDataHandler: @Sendable (JSON, Data) -> Result<Data, Error>
     /// 自定义成功判断闭包
@@ -78,7 +85,7 @@ public struct ResponseConfig: ResponseStructureConfig, @unchecked Sendable {
     ///     表示 `{"list":[]}` 的 Data。随后按 keyPath 选节点，最后才解码模型。
     ///     省略闭包等于返回 .success(originalData)，.failure(error) 会终止解析。完整响应方法不调用此闭包。
     ///   - isSuccess: 可选的自定义成功判断闭包，返回是否成功。如果为 nil 则使用默认逻辑
-    ///   - extractFailureReason: 可选的业务错误信息提取闭包，绑定 CryoSession 后也用于非 2xx 的 JSON 错误正文。
+    ///   - extractFailureReason: 可选的业务错误信息提取闭包，也用于非 2xx 的 JSON 错误正文。
     ///   - extractBusinessCode: 可选的业务错误码提取闭包，默认读取 `code` 字段。
     public init(
         extractData: ((JSON, Data) -> Result<Data, Error>)? = nil,
@@ -161,7 +168,7 @@ public struct ResponseConfig: ResponseStructureConfig, @unchecked Sendable {
 /// 默认 Token 管理器，线程安全，支持手动和自动刷新。
 ///
 /// 通过 actor 保证并发安全，可自定义 token 刷新策略。
-open class DefaultTokenManager: TokenManagerProtocol, @unchecked Sendable {
+open class CryoDefaultTokenManager: CryoTokenManaging, @unchecked Sendable {
     private let storage: TokenStorageActor
 
     /// 初始化，可指定初始 token
@@ -199,15 +206,15 @@ open class DefaultTokenManager: TokenManagerProtocol, @unchecked Sendable {
 /// 默认实现，支持 token 注入、业务异常处理、结构化错误输出，支持响应结构配置定制。
 ///
 /// 可用于自定义拦截链路、业务状态码识别、自动注入 token、错误封装等。
-open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProvider, CryoFailureHandling, AuthenticationSessionProviding, @unchecked Sendable {
+open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfigProvider, CryoFailureHandling, CryoAuthenticationSessionProviding, @unchecked Sendable {
 
     /// 响应结构配置
-    public let responseConfig: ResponseStructureConfig
+    public let responseConfig: CryoResponseConfigurable
 
     /// 当前拦截器使用的可选认证会话状态管理器。
     ///
     /// 配置后，框架会在请求首次适配时捕获会话 UUID revision，并保存到最终 ``CryoFailure``。
-    public let authenticationSession: AuthenticationSessionManaging?
+    public let authenticationSession: CryoAuthenticationSessionManaging?
 
     /// 便捷初始化时配置的全局失败处理闭包。
     let failureHandler: (@Sendable (CryoFailure, URLRequest?) -> Void)?
@@ -218,8 +225,8 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
     ///   - authenticationSession: 可选认证会话状态管理器。
     ///   - handleFailure: 可选的当前拦截器全局失败处理闭包。
     public nonisolated init(
-        responseConfig: ResponseStructureConfig,
-        authenticationSession: AuthenticationSessionManaging? = nil,
+        responseConfig: CryoResponseConfigurable,
+        authenticationSession: CryoAuthenticationSessionManaging? = nil,
         handleFailure: (@Sendable (CryoFailure, URLRequest?) -> Void)? = nil
     ) {
         self.responseConfig = responseConfig
@@ -229,7 +236,7 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
 
     /// 使用默认响应结构且不配置认证状态管理器创建拦截器。
     public nonisolated convenience init() {
-        self.init(responseConfig: DefaultResponseStructure())
+        self.init(responseConfig: CryoDefaultResponseConfiguration())
     }
 
     /// 便捷初始化方法，支持闭包式快速配置（推荐使用）。
@@ -245,10 +252,10 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
         isSuccess: ((JSON) -> Bool)? = nil,
         extractFailureReason: ((JSON, Data) -> String?)? = nil,
         extractBusinessCode: ((JSON, Data) -> Int?)? = nil,
-        authenticationSession: AuthenticationSessionManaging? = nil,
+        authenticationSession: CryoAuthenticationSessionManaging? = nil,
         handleFailure: (@Sendable (CryoFailure, URLRequest?) -> Void)? = nil
     ) {
-        let config = ResponseConfig(
+        let config = CryoResponseConfiguration(
             extractData: extractData,
             isSuccess: isSuccess,
             extractFailureReason: extractFailureReason,
@@ -263,7 +270,7 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
 
     /// 请求拦截，自动注入 Bearer Token
     /// - Returns: 注入 token 后的新请求
-    open func interceptRequest(_ urlRequest: URLRequest, tokenManager: TokenManagerProtocol) async -> URLRequest {
+    open func interceptRequest(_ urlRequest: URLRequest, tokenManager: CryoTokenManaging) async -> URLRequest {
         guard let token = await tokenManager.getToken(), !token.isEmpty else {
             return urlRequest
         }
@@ -301,6 +308,7 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
         guard let httpResponse = response.response else {
             return .failure(makeError(domain: "NetworkError", code: -1, message: "无效的服务器响应"))
         }
+        if (responseConfig as? CryoResponseConfiguration)?.isRaw == true { return .success(response.data ?? Data()) }
         guard let data = response.data else {
             return .failure(makeError(
                 domain: "DataError",
@@ -330,6 +338,7 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
         guard let httpResponse = response.response else {
             return .failure(makeError(domain: "NetworkError", code: -1, message: "无效的服务器响应"))
         }
+        if (responseConfig as? CryoResponseConfiguration)?.isRaw == true { return .success(response.data ?? Data()) }
         guard let data = response.data else {
             return .failure(makeError(
                 domain: "DataError",
@@ -351,7 +360,7 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
     /// 从 JSON 中提取业务数据，可重写
     /// - Returns: 提取的数据或错误
     open func extractSuccessData(from json: JSON, data: Data) -> Result<Data, Error> {
-        // 直接调用协议方法，支持所有实现 ResponseStructureConfig 的类型
+        // 直接调用协议方法，支持所有实现 CryoResponseConfigurable 的类型
         // 如果用户重写了 extractData，会自动调用重写的方法
         return responseConfig.extractData(from: json, originalData: data)
     }
@@ -374,8 +383,8 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
 
     /// 使用当前拦截器处理响应时的全局失败入口，默认不执行任何操作。
     ///
-    /// `intercept***` 系列的 HTTP、业务、网络和数据解析错误都会经过本方法。业务方可通过
-    /// 继承 ``DefaultInterceptor`` 并重写本方法，统一处理登录失效、公共提示、
+    /// 业务解析系列的 HTTP、业务、网络和数据解析错误都会经过本方法。业务方可通过
+    /// 继承 ``CryoDefaultInterceptor`` 并重写本方法，统一处理登录失效、公共提示、
     /// 错误日志或监控上报。执行后仍会继续调用当前请求的可选局部失败回调。
     ///
     /// - Important: 本方法不保证在主线程执行；如需更新 UI，请切换到 `MainActor`。
@@ -551,7 +560,28 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
     ///   - data: 原始响应体。
     ///   - underlyingError: Alamofire 或 URLSession 产生的底层错误。
     /// - Returns: 非 2xx 时返回标准化错误，2xx 时返回 `nil`。
-    func handleHTTPStatusCode(
+    /// 只提取错误字段，不对非成功 HTTP 响应执行成功判定或数据转换。
+    func handleHTTPStatusCode(_ statusCode: Int, data: Data? = nil,
+                                       underlyingError: Error? = nil) -> Error? {
+        guard let base = makeHTTPError(statusCode, data: data, underlyingError: underlyingError)
+        else { return nil }
+        let error = base as NSError
+        var info = error.userInfo
+        if error.domain == "HTTPError" { info[NSLocalizedDescriptionKey] = "请求失败，请稍后重试" }
+        guard let data, let json = try? JSON(data: data) else {
+            return NSError(domain: error.domain, code: error.code, userInfo: info)
+        }
+        if let text = responseConfig.extractFailureReason(from: json, originalData: data)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            info[NSLocalizedDescriptionKey] = text
+        }
+        if let code = responseConfig.extractBusinessCode(from: json, originalData: data) {
+            info["businessCode"] = code
+        }
+        return NSError(domain: error.domain, code: error.code, userInfo: info)
+    }
+
+    private func makeHTTPError(
         _ statusCode: Int,
         data: Data? = nil,
         underlyingError: Error? = nil
@@ -631,10 +661,11 @@ open class DefaultInterceptor: RequestInterceptorProtocol, InterceptorConfigProv
 ///
 /// Alamofire RequestInterceptor 适配器，自动注入 token 并处理 401 自动刷新。
 class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
-    private let interceptor: RequestInterceptorProtocol?
-    private let tokenManager: TokenManagerProtocol
-    private let authenticationSession: AuthenticationSessionManaging?
+    private let interceptor: CryoRequestIntercepting?
+    private let tokenManager: CryoTokenManaging
+    private let authenticationSession: CryoAuthenticationSessionManaging?
     private let authenticationContext: RequestAuthenticationContext?
+    var additionalAdapter: CryoRequestAdapter?
     private let expectedOrigin: HTTPOrigin?
     private let isRefreshRequest = TokenRefreshCoordinator.isRefreshing
 
@@ -646,15 +677,15 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
     ///   - authenticationContext: 用于保存请求首次适配时会话 revision 的上下文。
     ///   - expectedOrigin: 限定适配后的目标源，拒绝编码器或适配器意外改写至其他服务。
     init(
-        interceptor: RequestInterceptorProtocol? = nil,
-        tokenManager: TokenManagerProtocol? = nil,
-        authenticationSession: AuthenticationSessionManaging? = nil,
+        interceptor: CryoRequestIntercepting? = nil,
+        tokenManager: CryoTokenManaging? = nil,
+        authenticationSession: CryoAuthenticationSessionManaging? = nil,
         authenticationContext: RequestAuthenticationContext? = nil,
         expectedOrigin: HTTPOrigin? = nil
     ) {
         self.expectedOrigin = expectedOrigin
         self.interceptor = interceptor
-        self.tokenManager = tokenManager ?? DefaultTokenManager()
+        self.tokenManager = tokenManager ?? CryoDefaultTokenManager()
         self.authenticationSession = authenticationSession
         self.authenticationContext = authenticationContext ?? (authenticationSession == nil ? nil : RequestAuthenticationContext())
     }
@@ -667,7 +698,11 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
                 let snapshot = await authenticationSession.snapshot()
                 authenticationContext.captureIfNeeded(snapshot.revision)
             }
-            let adapted = await interceptor?.interceptRequest(urlRequest, tokenManager: tokenManager) ?? urlRequest
+            var adapted = await interceptor?.interceptRequest(urlRequest, tokenManager: tokenManager) ?? urlRequest
+            if let additionalAdapter {
+                do { adapted = try await additionalAdapter.adapt(adapted) }
+                catch { completion(.failure(error)); return }
+            }
             if let authenticationSession, let revision = authenticationContext?.revision {
                 let current = await authenticationSession.snapshot()
                 guard current.revision == revision, current.state != .loggingOut else {

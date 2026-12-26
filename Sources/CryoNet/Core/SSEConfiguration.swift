@@ -1,7 +1,7 @@
 import Foundation
 
 /// SSE 的重连与内存限制。创建客户端时复制配置，时间单位均为秒。
-public struct SSEConfiguration: Sendable {
+public struct CryoSSEConfiguration: Sendable {
     /// 首次重连等待时间，默认 1 秒。有效的 retry 字段会覆盖此值。
     public let initialDelay: TimeInterval
     /// 指数退避下限，默认 0.5 秒，最小 0.1 秒。

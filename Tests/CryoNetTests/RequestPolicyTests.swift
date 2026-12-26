@@ -27,8 +27,8 @@ private final class PolicyStub: URLProtocol {
 final class RequestPolicyTests: XCTestCase {
     struct Item: Codable, Equatable { let id: Int; let name: String }
 
-    private func rules(_ key: String = "data") -> ResponseConfig {
-        ResponseConfig(extractData: { json, _ in Result { try json[key].rawData() } },
+    private func rules(_ key: String = "data") -> CryoResponseConfiguration {
+        CryoResponseConfiguration(extractData: { json, _ in Result { try json[key].rawData() } },
                        isSuccess: { $0["code"].int == 200 })
     }
 
@@ -38,22 +38,24 @@ final class RequestPolicyTests: XCTestCase {
         return CryoNet {
             $0.session = Session(configuration: config)
             $0.baseURL = "https://first.invalid"
-            $0.basicHeaders = [.init(name: "X-App", value: "private"), .authorization(bearerToken: "static")]
-            $0.useSession(session, responseConfig: rules(), expiredBusinessCodes: [77], handleFailure: global)
+            $0.defaultHeaders = [.init(name: "X-App", value: "private"), .authorization(bearerToken: "static")]
+            $0.authSession = session
+            $0.responseConfig = rules()
+            $0.failureHandler = .init(expiredBusinessCodes: [77], onFailure: { global?($0, nil) })
         }
     }
 
     @MainActor func testBusinessPathAndCompleteEnvelope() async throws {
         let net = api(CryoSession())
         let result = net.request(.init(path: "/ok", method: .get))
-        let items = try await result.interceptModelArrayAsync(Item.self, keyPath: "list")
-        let item = try await result.interceptModelAsync(Item.self, keyPath: "list.0")
-        let text = try await result.interceptJSONAsync(keyPath: "list.0.name")
-        let flag = try await result.interceptModelAsync(Bool.self, keyPath: "flag")
-        let data = try await result.interceptDataAsync(keyPath: "total")
-        let empty = try await result.interceptModelArrayAsync(Item.self, keyPath: "empty")
-        let full = try await result.interceptJSONAsync()
-        let business = try await result.interceptJSONAsync(keyPath: nil)
+        let items = try await result.models(Item.self, keyPath: "list")
+        let item = try await result.model(Item.self, keyPath: "list.0")
+        let text = try await result.json(keyPath: "list.0.name")
+        let flag = try await result.model(Bool.self, keyPath: "flag")
+        let data = try await result.data(keyPath: "total")
+        let empty = try await result.models(Item.self, keyPath: "empty")
+        let full = try await result.fullJSON()
+        let business = try await result.json(keyPath: nil)
         XCTAssertEqual(items, [item])
         XCTAssertEqual(item.name, "甲")
         XCTAssertEqual(text.string, "甲")
@@ -73,18 +75,18 @@ final class RequestPolicyTests: XCTestCase {
             forwarded.fulfill()
         }
         let result = net.request(.init(path: "/ok"))
-        result.interceptModelArray(type: Item.self, keyPath: "list.8") { _ in XCTFail() } failure: {
+        result.models(Item.self, keyPath: "list.8") { _ in XCTFail() } failure: {
             XCTAssertEqual($0.kind, .decoding)
             local.fulfill()
         }
         let ok = expectation(description: "success")
         ok.expectedFulfillmentCount = 3
-        result.interceptData(keyPath: "list.0.name") { data in
+        result.data(keyPath: "list.0.name") { data in
             XCTAssertEqual(String(decoding: data, as: UTF8.self), #""甲""#)
             ok.fulfill()
         }
-        result.interceptModel(type: Int.self, keyPath: "total") { XCTAssertEqual($0, 100); ok.fulfill() }
-        result.interceptJSON(keyPath: "flag") { XCTAssertEqual($0.bool, true); ok.fulfill() }
+        result.model(Int.self, keyPath: "total") { XCTAssertEqual($0, 100); ok.fulfill() }
+        result.json(keyPath: "flag") { XCTAssertEqual($0.bool, true); ok.fulfill() }
         await fulfillment(of: [forwarded, local, ok], timeout: 3)
     }
 
@@ -93,27 +95,27 @@ final class RequestPolicyTests: XCTestCase {
         try session.login(token: "secret")
         let net = api(session)
         for base in ["https://third.invalid", "http://first.invalid", "https://first.invalid:8443"] {
-            let result = net.request(.init(path: base + "/ok", applyBasicURL: false),
+            let result = net.request(.init(path: base + "/ok", useBaseURL: false),
                                      headers: [.init(name: "X-Local", value: "public")])
-            let data = try await result.interceptJSONAsync(keyPath: nil)
+            let data = try await result.json(keyPath: nil)
             XCTAssertEqual(data["auth"].string, "")
             XCTAssertEqual(data["app"].string, "")
             XCTAssertEqual(data["local"].string, "public")
-            let unauthorized = net.request(.init(path: base + "/401", applyBasicURL: false))
-            _ = try? await unauthorized.interceptJSONAsync()
+            let unauthorized = net.request(.init(path: base + "/401", useBaseURL: false))
+            _ = try? await unauthorized.fullJSON()
             XCTAssertEqual(unauthorized.request.retryCount, 0)
             XCTAssertTrue(session.isLoggedIn)
         }
-        let same = try await net.request(.init(path: "https://FIRST.invalid:443/ok", applyBasicURL: false))
-            .interceptJSONAsync(keyPath: nil)
+        let same = try await net.request(.init(path: "https://FIRST.invalid:443/ok", useBaseURL: false))
+            .json(keyPath: nil)
         XCTAssertEqual(same["auth"].string, "Bearer secret")
         XCTAssertEqual(same["app"].string, "private")
-        let login = try await net.request(.init(path: "/ok", tokenPolicy: .disabled)).interceptJSONAsync(keyPath: nil)
+        let login = try await net.request(.init(path: "/ok", sendToken: false)).json(keyPath: nil)
         XCTAssertEqual(login["auth"].string, "")
         XCTAssertEqual(login["app"].string, "private")
         for path in ["/failed", "/401"] {
             do {
-                _ = try await net.request(.init(path: path, tokenPolicy: .disabled)).interceptJSONAsync()
+                _ = try await net.request(.init(path: path, sendToken: false)).fullJSON()
                 XCTFail()
             } catch let error as CryoFailure {
                 XCTAssertNil(error.authenticationRevision)
@@ -131,22 +133,19 @@ final class RequestPolicyTests: XCTestCase {
             XCTAssertEqual(error.businessCode, 77)
             failed.fulfill()
         }
-        let raw = RequestModel(path: "/ok", interception: .disabled)
-        let json = try await net.request(raw).responseJSONAsync()
+        let raw = CryoEndpoint(path: "/ok", sendToken: false, responseConfig: .raw)
+        let json = try await net.request(raw).rawJSON()
         XCTAssertEqual(json["data"]["auth"].string, "")
-        do { _ = try await net.request(raw).interceptJSONAsync(); XCTFail() }
-        catch let failure as CryoFailure { XCTAssertEqual(failure.kind, .interceptorMissing) }
-        let alt = DefaultInterceptor(responseConfig: rules("alt"))
-        for request in [net.request(raw, interceptor: alt),
-                        net.request(.init(path: "/ok", interception: .custom(alt))),
-                        net.request(.init(path: "/ok", interception: .response(rules("alt"))))] {
-            let total = try await request.interceptModelAsync(Int.self, keyPath: "total")
+        let complete = try await net.request(raw).json()
+        XCTAssertEqual(complete["code"].int, 200)
+        for request in [net.request(.init(path: "/ok", responseConfig: rules("alt")))] {
+            let total = try await request.model(Int.self, keyPath: "total")
             XCTAssertEqual(total, 42)
         }
-        let standard = try await net.request(.init(path: "/ok")).interceptModelAsync(Int.self, keyPath: "total")
+        let standard = try await net.request(.init(path: "/ok")).model(Int.self, keyPath: "total")
         XCTAssertEqual(standard, 100)
-        let bad = net.request(.init(path: "/failed", interception: .response(rules("alt"))))
-        do { _ = try await bad.interceptDataAsync(keyPath: "missing"); XCTFail() }
+        let bad = net.request(.init(path: "/failed", responseConfig: rules("alt")))
+        do { _ = try await bad.data(keyPath: "missing"); XCTFail() }
         catch let error as CryoFailure { XCTAssertEqual(error.kind, .business) }
         await fulfillment(of: [failed], timeout: 2)
         await Task.yield()
@@ -170,11 +169,11 @@ final class RequestPolicyTests: XCTestCase {
         let session = CryoSession()
         try session.login(token: "secret")
         let net = api(session)
-        let endpoint = RequestModel(path: "/ok", interception: .response(rules()))
-        let auth = try await net.request(endpoint).interceptModelAsync(String.self, keyPath: "auth")
+        let endpoint = CryoEndpoint(path: "/ok", responseConfig: rules())
+        let auth = try await net.request(endpoint).model(String.self, keyPath: "auth")
         XCTAssertEqual(auth, "Bearer secret")
-        for stream in [RequestModel.streamRequest(path: "/ok", tokenPolicy: .disabled),
-                       .streamRequest(path: "https://other.invalid/ok", applyBasicURL: false)] {
+        for stream in [CryoEndpoint.init(path: "/ok", method: .get, sendToken: false),
+                       .init(path: "https://other.invalid/ok", useBaseURL: false, method: .get)] {
             let request = net.streamRequest(stream)
             var body = Data()
             for try await bytes in request.dataStream() { body.append(bytes) }
@@ -182,21 +181,100 @@ final class RequestPolicyTests: XCTestCase {
             let inner = try XCTUnwrap(object["data"] as? [String: Any])
             XCTAssertEqual(inner["auth"] as? String, "")
         }
-        let denied = net.request(.init(path: "/401", interception: .response(rules())))
-        _ = try? await denied.interceptJSONAsync()
+        let denied = net.request(.init(path: "/401", responseConfig: rules()))
+        _ = try? await denied.fullJSON()
         XCTAssertFalse(session.isLoggedIn)
     }
 
-    @MainActor func testCrossOriginCustomAndLegacyOverrideReceiveNoClientToken() async throws {
+    @MainActor func testIndependentSessionAndSilentFailure() async throws {
         let session = CryoSession()
+        let other = CryoSession()
         try session.login(token: "secret")
-        let net = api(session)
-        let custom = DefaultInterceptor(responseConfig: rules())
-        let endpoint = RequestModel(path: "https://third.invalid/ok", applyBasicURL: false, interception: .custom(custom))
-        for result in [net.request(endpoint), net.request(endpoint, interceptor: custom)] {
-            let header = try await result.interceptModelAsync(String.self, keyPath: "auth")
-            XCTAssertTrue(header.isEmpty)
+        try other.login(token: "independent")
+        let net = api(session) { _, _ in XCTFail() }
+        for (credentials, expected) in [(session, ""), (other, "Bearer independent")] {
+            let endpoint = CryoEndpoint(path: "https://third.invalid/ok", useBaseURL: false, authSession: credentials)
+            let header = try await net.request(endpoint).model(String.self, keyPath: "auth")
+            XCTAssertEqual(header, expected)
         }
+        let denied = CryoEndpoint(path: "https://third.invalid/401", useBaseURL: false,
+                                  authSession: other, failureHandler: .silent)
+        do { _ = try await net.request(denied).json(); XCTFail() }
+        catch let failure as CryoFailure { XCTAssertEqual(failure.statusCode, 401) }
+        XCTAssertFalse(other.isLoggedIn)
+        XCTAssertTrue(session.isLoggedIn)
+    }
+
+    private struct Marker: CryoRequestAdapter {
+        let value: String
+        func adapt(_ request: URLRequest) async throws -> URLRequest {
+            var request = request
+            request.setValue(value, forHTTPHeaderField: "X-Local")
+            return request
+        }
+    }
+
+    @MainActor func testAdapterAndTokenAreIndependent() async throws {
+        let session = CryoSession()
+        try session.login(token: "token")
+        var config = api(session).getConfiguration()
+        config.requestAdapter = Marker(value: "global")
+        config.responseConfig = .standard(successCodes: [200])
+        let net = CryoNet(configuration: config)
+        let login = try await net.request(.init(path: "/ok", sendToken: false)).json()
+        XCTAssertEqual(login["auth"].string, "")
+        XCTAssertEqual(login["local"].string, "global")
+        let normal = try await net.request(.init(path: "/ok", requestAdapter: .disabled)).json()
+        XCTAssertEqual(normal["auth"].string, "Bearer token")
+        XCTAssertEqual(normal["local"].string, "")
+        config.sendToken = false
+        let other = CryoNet(configuration: config)
+        let optedIn = try await other.request(.init(path: "/ok", sendToken: true,
+                                                     requestAdapter: Marker(value: "local"))).json()
+        XCTAssertEqual(optedIn["local"].string, "local")
+        XCTAssertEqual(optedIn["auth"].string, "Bearer token")
+        let third = try await net.request(.init(path: "https://other.invalid/ok", useBaseURL: false)).json()
+        XCTAssertEqual(third["local"].string, "")
+        XCTAssertEqual(third["auth"].string, "")
+    }
+
+    @MainActor func testGuestAndExplicitAnonymousFailure() async throws {
+        let session = CryoSession()
+        var config = api(session).getConfiguration()
+        let ordinary = expectation(description: "普通失败")
+        ordinary.expectedFulfillmentCount = 2
+        config.failureHandler = .init(onSessionExpired: { _ in XCTFail() }, onFailure: { failure in
+            XCTAssertEqual(failure.businessCode, 200)
+            XCTAssertEqual(failure.statusCode, 401)
+            ordinary.fulfill()
+        })
+        let net = CryoNet(configuration: config)
+        let guest = try await net.request(.init(path: "/ok")).json()
+        XCTAssertEqual(guest["auth"].string, "")
+        _ = try? await net.request(.init(path: "/401")).json()
+        try session.login(token: "current")
+        _ = try? await net.request(.init(path: "/401", sendToken: false)).json()
+        await fulfillment(of: [ordinary], timeout: 2)
+        XCTAssertTrue(session.isLoggedIn)
+    }
+
+    @MainActor func testFailureHandlerOverridesOnlyThisEndpoint() async throws {
+        let session = CryoSession()
+        try session.login(token: "current")
+        let global = expectation(description: "全局处理")
+        let local = expectation(description: "独立处理")
+        let net = api(session) { failure, _ in
+            XCTAssertEqual(failure.kind, .decoding)
+            global.fulfill()
+        }
+        let endpoint = CryoEndpoint(path: "/failed", failureHandler: .init(onFailure: { failure in
+            XCTAssertEqual(failure.businessCode, 77)
+            local.fulfill()
+        }))
+        _ = try? await net.request(endpoint).json()
+        XCTAssertTrue(session.isLoggedIn)
+        _ = try? await net.request(.init(path: "/ok")).json(keyPath: "missing")
+        await fulfillment(of: [local, global], timeout: 2)
         XCTAssertTrue(session.isLoggedIn)
     }
 }

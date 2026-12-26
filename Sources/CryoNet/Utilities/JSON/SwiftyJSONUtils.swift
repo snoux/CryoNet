@@ -3,19 +3,19 @@ import SwiftyJSON
 
 // MARK: - SwiftyJSON 工具扩展
 
-/// SwiftyJSONUtils
+/// CryoSwiftyJSONUtils
 ///
 /// 提供 SwiftyJSON 与 Codable/Decodable 类型之间的便捷转换、复杂 JSON 字符串处理及调试辅助等工具方法。
 ///
 /// ### 使用示例
 /// ```swift
 /// struct User: Codable { let id: Int; let name: String }
-/// let user = SwiftyJSONUtils.decodeFromJson(User.self, from: "{\"id\":1,\"name\":\"Tom\"}")
-/// let jsonString = SwiftyJSONUtils.encodeToString(user)
+/// let user = CryoSwiftyJSONUtils.decodeFromJson(User.self, from: "{\"id\":1,\"name\":\"Tom\"}")
+/// let jsonString = CryoSwiftyJSONUtils.encodeToString(user)
 /// ```
 /// - Note: 对于嵌套JSON字符串处理可使用 normalize() 方法。
-/// - SeeAlso: `SwiftyJSONUtils.decodeFromData`, `SwiftyJSONUtils.encodeToData`
-public enum SwiftyJSONUtils {
+/// - SeeAlso: `CryoSwiftyJSONUtils.decodeFromData`, `CryoSwiftyJSONUtils.encodeToData`
+public enum CryoSwiftyJSONUtils {
 
     // MARK: - 解码方法（反序列化）
 
@@ -23,7 +23,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let user = SwiftyJSONUtils.decodeFromJson(User.self, from: "{\"id\":1}")
+    /// let user = CryoSwiftyJSONUtils.decodeFromJson(User.self, from: "{\"id\":1}")
     /// ```
     /// - Parameters:
     ///   - type: 目标类型（需遵守 Decodable 协议）
@@ -32,7 +32,7 @@ public enum SwiftyJSONUtils {
     public static func decodeFromJson<T: Decodable>(_ type: T.Type, from string: String) -> T? {
         let sanitizedString = sanitize(string)
         guard let data = sanitizedString.data(using: .utf8) else {
-            debugPrint("[SwiftyJSONUtils] 字符串转Data失败")
+            debugPrint("[CryoSwiftyJSONUtils] 字符串转Data失败")
             return nil
         }
         return decodeFromData(type, from: data)
@@ -42,7 +42,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let user = SwiftyJSONUtils.decodeFromData(User.self, from: data)
+    /// let user = CryoSwiftyJSONUtils.decodeFromData(User.self, from: data)
     /// ```
     /// - Parameters:
     ///   - type: 目标类型
@@ -52,7 +52,7 @@ public enum SwiftyJSONUtils {
         do {
             return try JSONDecoder().decode(type, from: data)
         } catch {
-            debugPrint("[SwiftyJSONUtils] 解码失败: \(error)")
+            debugPrint("[CryoSwiftyJSONUtils] 解码失败: \(error)")
             return nil
         }
     }
@@ -61,7 +61,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let user = SwiftyJSONUtils.decodeFromObject(User.self, from: dict)
+    /// let user = CryoSwiftyJSONUtils.decodeFromObject(User.self, from: dict)
     /// ```
     /// - Parameters:
     ///   - type: 目标类型（T 或 [T]，需遵守 Decodable 协议）
@@ -73,7 +73,7 @@ public enum SwiftyJSONUtils {
             let data = try json.rawData()
             return decodeFromData(type, from: data)
         } catch {
-            debugPrint("[SwiftyJSONUtils] 对象转Data失败: \(error)")
+            debugPrint("[CryoSwiftyJSONUtils] 对象转Data失败: \(error)")
             return nil
         }
     }
@@ -84,7 +84,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let data = SwiftyJSONUtils.encodeToData(user)
+    /// let data = CryoSwiftyJSONUtils.encodeToData(user)
     /// ```
     /// - Parameters:
     ///   - value: 要编码的对象（需遵守 Encodable 协议）
@@ -102,7 +102,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let jsonString = SwiftyJSONUtils.encodeToString(user)
+    /// let jsonString = CryoSwiftyJSONUtils.encodeToString(user)
     /// ```
     /// - Parameters:
     ///   - value: 要编码的对象
@@ -117,7 +117,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let dict = SwiftyJSONUtils.encodeToDictionary(user)
+    /// let dict = CryoSwiftyJSONUtils.encodeToDictionary(user)
     /// ```
     /// - Parameter value: 要编码的对象
     /// - Returns: 字典对象，失败返回 nil
@@ -130,7 +130,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let dicts = SwiftyJSONUtils.encodeToDictionaries([user])
+    /// let dicts = CryoSwiftyJSONUtils.encodeToDictionaries([user])
     /// ```
     /// - Parameter values: 要编码的对象数组
     /// - Returns: 字典数组，失败返回 nil
@@ -145,7 +145,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let normalized = SwiftyJSONUtils.normalize(jsonString)
+    /// let normalized = CryoSwiftyJSONUtils.normalize(jsonString)
     /// ```
     /// - Parameter jsonString: 原始 JSON 字符串
     /// - Returns: 规范化后的字符串（去除部分转义和嵌套结构），失败返回 nil
@@ -184,7 +184,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let pretty = SwiftyJSONUtils.toPrettyJSONString(json)
+    /// let pretty = CryoSwiftyJSONUtils.toPrettyJSONString(json)
     /// ```
     /// - Parameter json: SwiftyJSON 对象
     /// - Returns: 美化的 JSON 字符串
@@ -199,7 +199,7 @@ public enum SwiftyJSONUtils {
     ///
     /// ### 使用示例
     /// ```swift
-    /// let pretty = SwiftyJSONUtils.dataToPrettyJSONString(data)
+    /// let pretty = CryoSwiftyJSONUtils.dataToPrettyJSONString(data)
     /// ```
     /// - Parameter data: JSON 二进制数据
     /// - Returns: 美化的 JSON 字符串（如解码失败则原样输出）
@@ -224,21 +224,21 @@ public enum SwiftyJSONUtils {
     }
 }
 
-// MARK: - JSONString 属性包装器
+// MARK: - CryoJSONString 属性包装器
 
-/// JSONString 属性包装器
+/// CryoJSONString 属性包装器
 ///
 /// 用于属性为 JSON 字符串的字段，自动进行解码或编码。
 ///
 /// ### 使用示例
 /// ```swift
 /// struct Wrapper: Codable {
-///     @JSONString var value: User
+///     @CryoJSONString var value: User
 /// }
 /// ```
 /// - Note: 支持嵌套 JSON 的自动解析。
 @propertyWrapper
-public struct JSONString<T: Codable>: Codable {
+public struct CryoJSONString<T: Codable>: Codable {
     public var wrappedValue: T
 
     public init(wrappedValue: T) {
@@ -284,7 +284,7 @@ public extension JSON {
     /// ```
     /// - Returns: 格式化 JSON 字符串
     func toPrettyString() -> String {
-        return SwiftyJSONUtils.toPrettyJSONString(self)
+        return CryoSwiftyJSONUtils.toPrettyJSONString(self)
     }
 
     /// 转换为 Decodable 模型对象
@@ -297,7 +297,7 @@ public extension JSON {
     /// - Returns: 解码后的模型对象，失败返回 nil
     func toModel<T: Decodable>(_ type: T.Type) -> T? {
         guard let data = try? self.rawData() else { return nil }
-        return SwiftyJSONUtils.decodeFromData(type, from: data)
+        return CryoSwiftyJSONUtils.decodeFromData(type, from: data)
     }
 
     /// 转换为 Decodable 模型数组

@@ -2,16 +2,15 @@ import Alamofire
 import Foundation
 
 public extension CryoNet {
-    /// 创建前台 GET 订阅。调用 ``SSEClient/connect(_:)`` 后才建立连接。
+    /// 创建前台 GET 订阅。调用 ``CryoSSEClient/connect(_:)`` 后才建立连接。
     ///
     /// - Parameters:
     ///   - path: 与 baseURL 直接拼接的路径，可带已编码查询参数。
     ///   - headers: 额外业务头，同名覆盖基础配置。Accept、Cache-Control 和游标由客户端管理。
     ///   - timeout: 等待网络数据的秒数，默认 60，非正值回退到全局超时。
     ///   - autoReconnect: 默认启用，关闭后仍允许一次 401 刷新。
-    ///   - interceptor: 请求适配器，nil 使用当前配置。事件不经过 JSON 拦截器，绑定会话时非 2xx 握手会提取错误字段。
     ///   - session: 覆盖当前配置的会话，默认复用 CryoNet 的 Session。
-    ///   - configuration: 退避、次数及缓冲上限，详见 ``SSEConfiguration``。
+    ///   - configuration: 退避、次数及缓冲上限，详见 ``CryoSSEConfiguration``。
     ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。
     /// - Returns: 尚未启动的独立客户端，需要由调用方强引用。
     /// - Important: 退出登录或切换账号前应取消并销毁旧实例。
@@ -29,28 +28,28 @@ public extension CryoNet {
         headers: [HTTPHeader] = [],
         timeout: TimeInterval = 60,
         autoReconnect: Bool = true,
-        interceptor: RequestInterceptorProtocol? = nil,
         session: Session? = nil,
-        configuration: SSEConfiguration = .init(),
+        configuration: CryoSSEConfiguration = .init(),
         lastEventID: String? = nil
-    ) -> SSEClient {
+    ) -> CryoSSEClient {
         let config = getConfiguration()
         let trusted = HTTPOrigin.matches(config.baseURL, config.baseURL + path)
-        var merged = trusted ? mergeHeaders(headers, config: config) : HTTPHeaders(headers)
+        let policy = RequestPolicy(.init(path: path), config: config, headers: headers)
+        var merged = policy.headers
         merged.update(.accept("text/event-stream"))
         merged.update(name: "Cache-Control", value: "no-cache")
         merged.remove(name: "Last-Event-ID")
-        return SSEClient(url: config.baseURL + path, headers: merged,
+        return CryoSSEClient(url: config.baseURL + path, headers: merged,
                          timeout: timeout.isFinite && timeout > 0 ? timeout : config.defaultTimeout,
                          autoReconnect: autoReconnect, session: session ?? config.session,
                          configuration: configuration, lastEventID: lastEventID, logging: config.logging,
-                         interceptor: trusted ? (interceptor ?? config.interceptor) : nil, tokens: trusted ? config.tokenManager : DefaultTokenManager())
+                         interceptor: trusted ? policy.response : nil, tokens: policy.tokens, extra: policy.extra)
     }
 }
 
 /// 每个实例绑定一个账号的一条订阅。由调用方持有，并在切换账号时销毁。
 @MainActor
-public final class SSEClient {
+public final class CryoSSEClient {
     /// 连接状态快照，所有变更均发生在主线程。
     public enum State: Equatable, Sendable {
         /// 尚未连接或已主动停止。
@@ -74,7 +73,7 @@ public final class SSEClient {
         /// 响应状态和 MIME 类型均通过校验。
         case connected
         /// 完整业务消息，注释心跳不会触发。
-        case event(SSEEvent)
+        case event(CryoSSEEvent)
         /// 等待秒数及原因。正常 EOF 时原因为 nil。
         case reconnecting(TimeInterval, CryoFailure?)
         /// 终止性错误或重连预算耗尽。不会触发普通请求的全局失败回调。
@@ -94,11 +93,12 @@ public final class SSEClient {
     /// 发起并持有底层请求的会话。
     private let session: Session
     /// 每次连接前执行的请求适配器。
-    private let interceptor: RequestInterceptorProtocol?
+    private let interceptor: CryoRequestIntercepting?
     /// 与普通请求共享的凭证存储。
-    private let tokens: TokenManagerProtocol
+    private let tokens: CryoTokenManaging
+    private let extra: CryoRequestAdapter?
     /// 可选的登录会话管理器。
-    private let authentication: AuthenticationSessionManaging?
+    private let authentication: CryoAuthenticationSessionManaging?
     /// 首次连接绑定的登录会话标识。
     private var revision: UUID?
     /// 用于过滤过期回调的当前请求。
@@ -108,7 +108,7 @@ public final class SSEClient {
     /// 当前订阅回调，终止时释放。
     private var handler: (@MainActor (Update) -> Void)?
     /// 当前订阅使用的重连策略和解析上限。
-    private let configuration: SSEConfiguration
+    private let configuration: CryoSSEConfiguration
     /// 在握手阶段记录请求日志，不记录事件内容。
     private let logging: CryoLogConfiguration
     /// 当前连续 401 是否已尝试刷新。
@@ -132,12 +132,13 @@ public final class SSEClient {
     ///   - configuration: 重连与缓冲策略。
     ///   - lastEventID: 可选的已确认游标。
     ///   - logging: 经过脱敏的请求日志配置。
-    ///   - interceptor: 可选的业务请求适配器。
     ///   - tokens: 当前账号的凭证管理器。
+    ///   - extra: 每次建立连接前执行的附加适配器。
     fileprivate init(url: String, headers: HTTPHeaders, timeout: TimeInterval,
                      autoReconnect: Bool, session: Session,
-                     configuration: SSEConfiguration, lastEventID: String?, logging: CryoLogConfiguration,
-                     interceptor: RequestInterceptorProtocol?, tokens: TokenManagerProtocol) {
+                     configuration: CryoSSEConfiguration, lastEventID: String?, logging: CryoLogConfiguration,
+                     interceptor: CryoRequestIntercepting?, tokens: CryoTokenManaging, extra: CryoRequestAdapter?) {
+        self.extra = extra
         self.configuration = configuration
         self.logging = logging
         self.baseDelay = configuration.initialDelay
@@ -151,7 +152,7 @@ public final class SSEClient {
         self.session = session
         self.interceptor = interceptor
         self.tokens = tokens
-        authentication = (interceptor as? AuthenticationSessionProviding)?.authenticationSession
+        authentication = (interceptor as? CryoAuthenticationSessionProviding)?.authenticationSession
     }
 
     /// 释放客户端时停止等待任务与实际网络连接。
@@ -187,7 +188,7 @@ public final class SSEClient {
     ///   - authorization: 被拒绝的凭证，用于判断是否已被其他请求刷新。
     private func start(after delay: TimeInterval = 0, refreshing failure: CryoFailure? = nil, authorization: String? = nil) {
         state = delay > 0 ? .reconnecting : (failure == nil ? .connecting : .refreshing)
-        pending = Task { [weak self, authentication, tokens, interceptor, url, headers, timeout] in
+        pending = Task { [weak self, authentication, tokens, interceptor, extra, url, headers, timeout] in
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
@@ -211,7 +212,8 @@ public final class SSEClient {
                 input.cachePolicy = .reloadIgnoringLocalCacheData
                 input.setValue(self?.lastEventID, forHTTPHeaderField: "Last-Event-ID")
                 // 只复用请求适配，避免普通请求的 retrier 和 SSE 同时刷新或重试。
-                let adapted = await interceptor?.interceptRequest(input, tokenManager: tokens) ?? input
+                var adapted = await interceptor?.interceptRequest(input, tokenManager: tokens) ?? input
+                if let extra { adapted = try await extra.adapt(adapted) }
                 let current = await authentication?.snapshot()
                 guard !Task.isCancelled, self?.accepts(current) == true else { return }
                 guard HTTPOrigin(adapted.url) == HTTPOrigin(input.url) else { throw URLError(.badURL) }
@@ -225,7 +227,7 @@ public final class SSEClient {
     /// 检查登录会话是否匹配，旧会话静默停止。
     /// - Parameter snapshot: 可选会话快照。
     /// - Returns: 当前连接能否继续。
-    private func accepts(_ snapshot: AuthenticationSnapshot?) -> Bool {
+    private func accepts(_ snapshot: CryoAuthenticationSnapshot?) -> Bool {
         guard let snapshot else { return true }
         if snapshot.state == .loggingOut || (revision != nil && revision != snapshot.revision) {
             cancel()
@@ -333,7 +335,7 @@ public final class SSEClient {
         } else if bound?.matches(failure) == true {
             finish(.failed(failure), authorization: authorization)
         } else if [408, 429, 500, 502, 503, 504].contains(code) {
-            reconnect(failure, retryAfter: SSEConfiguration.retryAfter(response))
+            reconnect(failure, retryAfter: CryoSSEConfiguration.retryAfter(response))
         } else {
             finish(.failed(failure), authorization: authorization)
         }

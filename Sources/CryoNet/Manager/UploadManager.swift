@@ -7,7 +7,7 @@ import SwiftyJSON
 ///
 /// - fileURL: 本地文件路径
 /// - fileData: 内存二进制数据
-public enum UploadFileSource {
+public enum CryoUploadFileSource {
     /// 本地文件路径
     case fileURL(URL)
     /// 内存二进制数据
@@ -24,11 +24,11 @@ public enum UploadFileSource {
 ///
 /// ### 使用示例
 /// ```swift
-/// let fileItem1 = UploadFileItem(fileURL: someURL, name: "image")
-/// let fileItem2 = UploadFileItem(data: imageData, name: "image", fileName: "photo.png", mimeType: "image/png")
+/// let fileItem1 = CryoUploadFile(fileURL: someURL, name: "image")
+/// let fileItem2 = CryoUploadFile(data: imageData, name: "image", fileName: "photo.png", mimeType: "image/png")
 /// ```
-public struct UploadFileItem {
-    public let file: UploadFileSource
+public struct CryoUploadFile {
+    public let file: CryoUploadFileSource
     public let name: String
     public let fileName: String?
     public let mimeType: String?
@@ -71,7 +71,7 @@ public struct UploadFileItem {
 /// - completed: 任务已完成
 /// - failed: 任务失败
 /// - cancelled: 任务已取消
-public enum UploadState: String {
+public enum CryoUploadState: String {
     /// 任务处于等待状态
     case idle
     /// 任务正在上传
@@ -93,7 +93,7 @@ public enum UploadState: String {
 /// - uploading: 至少有一个任务正在上传
 /// - paused: 所有任务都已暂停
 /// - completed: 所有任务都已完成
-public enum UploadBatchState: String {
+public enum CryoUploadBatchState: String {
     /// 所有任务都未开始或无任务
     case idle
     /// 至少有一个任务正在上传
@@ -109,21 +109,21 @@ public enum UploadBatchState: String {
 ///
 /// 用于描述一个上传任务的详细信息，支持与后端返回的泛型模型类型自动关联。
 ///
-/// - Model: 响应模型类型，需遵循 `JSONParseable` 协议
+/// - Model: 响应模型类型，需遵循 `CryoJSONParseable` 协议
 ///
 /// ### 使用示例
 /// ```swift
-/// let task = UploadTask<UploadModel>(id: UUID(), files: [item], progress: 0, state: .idle)
+/// let task = CryoUploadTask<UploadModel>(id: UUID(), files: [item], progress: 0, state: .idle)
 /// ```
-public struct UploadTask<Model: JSONParseable>: Identifiable, Equatable {
+public struct CryoUploadTask<Model: CryoJSONParseable>: Identifiable, Equatable {
     /// 任务唯一ID
     public let id: UUID
     /// 上传的文件项
-    public let files: [UploadFileItem]
+    public let files: [CryoUploadFile]
     /// 上传进度 0~1
     public var progress: Double
     /// 当前任务状态
-    public var state: UploadState
+    public var state: CryoUploadState
     /// 关联的 Alamofire 请求对象
     public var response: DataRequest?
     /// 上传任务的 CryoResult 结果信息
@@ -131,7 +131,7 @@ public struct UploadTask<Model: JSONParseable>: Identifiable, Equatable {
     /// 上传后自动解析的响应数据模型
     public var model: Model?
     /// 判断两个任务是否同一任务（根据ID）
-    public static func == (lhs: UploadTask<Model>, rhs: UploadTask<Model>) -> Bool { lhs.id == rhs.id }
+    public static func == (lhs: CryoUploadTask<Model>, rhs: CryoUploadTask<Model>) -> Bool { lhs.id == rhs.id }
 }
 
 // MARK: - 上传管理器（支持泛型模型，批量/单个任务管理）
@@ -144,14 +144,14 @@ public struct UploadTask<Model: JSONParseable>: Identifiable, Equatable {
 /// 5. 泛型响应类型，自动解析响应为你的自定义模型；
 ///
 /// - Note:
-///   - 需要准确判断上传结果(成功或失败),必须传入自定义拦截器，且该拦截器继承自`DefaultInterceptor`，并配置好响应数据结构（见下方示例）。
-///   - 泛型`Model`必须实现`JSONParseable`协议，见下方示例。
-/// - SeeAlso: ``UploadFileItem``, ``UploadTask``
+///   - 需要准确判断上传结果(成功或失败),必须传入自定义拦截器，且该拦截器继承自`CryoDefaultInterceptor`，并配置好响应数据结构（见下方示例）。
+///   - 泛型`Model`必须实现`CryoJSONParseable`协议，见下方示例。
+/// - SeeAlso: ``CryoUploadFile``, ``CryoUploadTask``
 ///
 /// ### 配置拦截器和响应结构示例
 /// ```swift
-/// // 自定义拦截器，必须继承 DefaultInterceptor
-/// class UploadInterceptor: DefaultInterceptor, @unchecked Sendable {
+/// // 自定义拦截器，必须继承 CryoDefaultInterceptor
+/// class UploadInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
 ///     init(){
 ///         let responseConfig = UploadResponseConfig()
 ///         super.init(responseConfig: responseConfig)  // 配置响应结构
@@ -159,7 +159,7 @@ public struct UploadTask<Model: JSONParseable>: Identifiable, Equatable {
 /// }
 ///
 /// // 配置响应结构（支持深层数据）
-/// final class UploadResponseConfig: DefaultResponseStructure, @unchecked Sendable {
+/// final class UploadResponseConfig: CryoDefaultResponseConfiguration, @unchecked Sendable {
 ///     override func extractData(from json: JSON, originalData: Data) -> Result<Data, any Error> {
 ///         let targetData = json["data"]
 ///         if !targetData.exists() || targetData.type == .null { return .success(originalData) }
@@ -181,7 +181,7 @@ public struct UploadTask<Model: JSONParseable>: Identifiable, Equatable {
 ///
 /// ### 泛型响应模型示例
 /// ```swift
-/// class UploadModel: JSONParseable {
+/// class UploadModel: CryoJSONParseable {
 ///     var url_viewer: String = ""
 ///     var display_url: String = ""
 ///     let id = UUID()
@@ -194,19 +194,19 @@ public struct UploadTask<Model: JSONParseable>: Identifiable, Equatable {
 ///
 /// ### 使用示例
 /// ```swift
-/// let uploadManager = UploadManager<UploadModel>(
+/// let uploadManager = CryoUploadManager<UploadModel>(
 ///     uploadURL: URL(string: "https://api.imgbb.com/1/upload")!,
 ///     parameters: ["key": "xxx"],
 ///     maxConcurrentUploads: 3,
 ///     interceptor: UploadInterceptor()
 /// )
 ///
-/// let fileItem = UploadFileItem(data: imageData, name: "image", fileName: "photo.jpg", mimeType: "image/jpeg")
+/// let fileItem = CryoUploadFile(data: imageData, name: "image", fileName: "photo.jpg", mimeType: "image/jpeg")
 /// let taskID = await uploadManager.addTask(files: [fileItem])
 /// await uploadManager.startTask(id: taskID)
 /// ```
 ///
-public actor UploadManager<Model: JSONParseable> {
+public actor CryoUploadManager<Model: CryoJSONParseable> {
     // MARK: - 基本属性
     /// 队列唯一标识
     public let identifier: String
@@ -220,32 +220,32 @@ public actor UploadManager<Model: JSONParseable> {
     public var maxConcurrentUploads: Int = 0
 
     // 任务存储
-    internal var tasks: [UUID: UploadTask<Model>] = [:]
+    internal var tasks: [UUID: CryoUploadTask<Model>] = [:]
     private let session: Session
     private let logging: CryoLogConfiguration
     /// 暂停只释放名额，取消或完成才移除请求批次。
     private var running = Set<UUID>()
     private var attempts: [UUID: UUID] = [:]
     internal var pendingQueue: [UUID] = []
-    internal var lastBatchState: UploadBatchState = .idle
+    internal var lastBatchState: CryoUploadBatchState = .idle
 
-    /// 业务拦截器（必须继承 DefaultInterceptor）
-    internal var interceptor: DefaultInterceptor
+    /// 业务拦截器（必须继承 CryoDefaultInterceptor）
+    internal var interceptor: CryoDefaultInterceptor
     /// Token 管理
-    internal var tokenManager: TokenManagerProtocol
+    internal var tokenManager: CryoTokenManaging
     // MARK: - 链式闭包事件属性
     /// 单任务状态更新回调（每当某个上传任务变化时触发）
-    private var _onUploadDidUpdate: ((UploadTask<Model>) -> Void)?
+    private var _onUploadDidUpdate: ((CryoUploadTask<Model>) -> Void)?
     /// 批量总体进度或批量状态更新回调（如所有任务进度、整体状态变化时触发）
-    private var _onProgressUpdate: ((Double, UploadBatchState) -> Void)?
+    private var _onProgressUpdate: ((Double, CryoUploadBatchState) -> Void)?
     /// 所有任务列表变化回调（任务有增删或状态变更时触发，含全部状态）
-    private var _onTasksUpdate: (([UploadTask<Model>]) -> Void)?
+    private var _onTasksUpdate: (([CryoUploadTask<Model>]) -> Void)?
     /// 未完成任务列表变化回调（上传中、等待、暂停、失败等非完成状态变化时触发）
-    private var _onActiveTasksUpdate: (([UploadTask<Model>]) -> Void)?
+    private var _onActiveTasksUpdate: (([CryoUploadTask<Model>]) -> Void)?
     /// 已完成任务列表变化回调（完成任务变化时触发）
-    private var _onCompletedTasksUpdate: (([UploadTask<Model>]) -> Void)?
+    private var _onCompletedTasksUpdate: (([CryoUploadTask<Model>]) -> Void)?
     /// 失败任务列表变化回调（任务失败相关变化时触发）
-    private var _onFailureTasksUpdated: (([UploadTask<Model>]) -> Void)?
+    private var _onFailureTasksUpdated: (([CryoUploadTask<Model>]) -> Void)?
     
     
     /// 初始化方法（必填上传URL、拦截器，其它参数可选）
@@ -267,8 +267,8 @@ public actor UploadManager<Model: JSONParseable> {
         parameters: [String: Any]? = nil,
         headers: HTTPHeaders? = nil,
         maxConcurrentUploads: Int = 3,
-        interceptor: DefaultInterceptor,
-        tokenManager: TokenManagerProtocol = DefaultTokenManager(),
+        interceptor: CryoDefaultInterceptor,
+        tokenManager: CryoTokenManaging = CryoDefaultTokenManager(),
         session: Session = .default,
         logging: CryoLogConfiguration = .init()
     ) {
@@ -289,7 +289,7 @@ public actor UploadManager<Model: JSONParseable> {
     /// - Parameter handler: 任务更新回调
     /// - Returns: Self
     @discardableResult
-    public func uploadDidUpdate(_ handler: @escaping (UploadTask<Model>) -> Void) -> Self {
+    public func uploadDidUpdate(_ handler: @escaping (CryoUploadTask<Model>) -> Void) -> Self {
         self._onUploadDidUpdate = handler
         return self
     }
@@ -298,7 +298,7 @@ public actor UploadManager<Model: JSONParseable> {
     /// - Parameter handler: 总体进度变化回调
     /// - Returns: Self
     @discardableResult
-    public func onProgressUpdate(_ handler: @escaping (Double, UploadBatchState) -> Void) -> Self {
+    public func onProgressUpdate(_ handler: @escaping (Double, CryoUploadBatchState) -> Void) -> Self {
         self._onProgressUpdate = handler
         return self
     }
@@ -307,7 +307,7 @@ public actor UploadManager<Model: JSONParseable> {
     /// - Parameter handler: 所有任务变化回调
     /// - Returns: Self
     @discardableResult
-    public func onTasksUpdate(_ handler: @escaping ([UploadTask<Model>]) -> Void) -> Self {
+    public func onTasksUpdate(_ handler: @escaping ([CryoUploadTask<Model>]) -> Void) -> Self {
         self._onTasksUpdate = handler
         return self
     }
@@ -316,7 +316,7 @@ public actor UploadManager<Model: JSONParseable> {
     /// - Parameter handler: 未完成任务变化回调
     /// - Returns: Self
     @discardableResult
-    public func onActiveTasksUpdate(_ handler: @escaping ([UploadTask<Model>]) -> Void) -> Self {
+    public func onActiveTasksUpdate(_ handler: @escaping ([CryoUploadTask<Model>]) -> Void) -> Self {
         self._onActiveTasksUpdate = handler
         return self
     }
@@ -326,7 +326,7 @@ public actor UploadManager<Model: JSONParseable> {
     /// - Parameter handler: 未完成任务变化回调
     /// - Returns: Self
     @discardableResult
-    public func onFailureTasksUpdated(_ handler: @escaping ([UploadTask<Model>]) -> Void) -> Self {
+    public func onFailureTasksUpdated(_ handler: @escaping ([CryoUploadTask<Model>]) -> Void) -> Self {
         self._onFailureTasksUpdated = handler
         return self
     }
@@ -337,7 +337,7 @@ public actor UploadManager<Model: JSONParseable> {
     /// - Parameter handler: 已完成任务变化回调
     /// - Returns: Self
     @discardableResult
-    public func onCompletedTasksUpdate(_ handler: @escaping ([UploadTask<Model>]) -> Void) -> Self {
+    public func onCompletedTasksUpdate(_ handler: @escaping ([CryoUploadTask<Model>]) -> Void) -> Self {
         self._onCompletedTasksUpdate = handler
         return self
     }
@@ -352,9 +352,9 @@ public actor UploadManager<Model: JSONParseable> {
     /// ```swift
     /// let taskID = await uploadManager.addTask(files: [fileItem])
     /// ```
-    public func addTask(files: [UploadFileItem]) -> UUID {
+    public func addTask(files: [CryoUploadFile]) -> UUID {
         let id = UUID()
-        let task = UploadTask<Model>(
+        let task = CryoUploadTask<Model>(
             id: id,
             files: files,
             progress: 0,
@@ -665,7 +665,7 @@ public actor UploadManager<Model: JSONParseable> {
 
     // MARK: - 事件推送
     /// 通知单个任务变化
-    private func notifySingleTaskUpdate(task: UploadTask<Model>) {
+    private func notifySingleTaskUpdate(task: CryoUploadTask<Model>) {
 //        _onUploadDidUpdate?(task)
         if let handler = _onUploadDidUpdate {
             Task { await MainActor.run { handler(task) } }
@@ -711,7 +711,7 @@ public actor UploadManager<Model: JSONParseable> {
         let sum = validTasks.map { min($0.progress, 1.0) }.reduce(0, +)
         return sum / Double(validTasks.count)
     }
-    private func calcBatchState() -> UploadBatchState {
+    private func calcBatchState() -> CryoUploadBatchState {
         let validTasks = tasks.values.filter { $0.state != .cancelled }
         if validTasks.isEmpty { return .idle }
         let completedCount = validTasks.filter { $0.state == .completed }.count
@@ -730,38 +730,38 @@ public actor UploadManager<Model: JSONParseable> {
     /// 获取所有任务
     ///
     /// - Returns: 所有上传任务
-    public func allTasks() -> [UploadTask<Model>] {
+    public func allTasks() -> [CryoUploadTask<Model>] {
         Array(tasks.values)
     }
     /// 获取所有未完成（进行中/待处理/失败/暂停）任务
     ///
     /// - Returns: 未完成任务列表
-    public func activeTasks() -> [UploadTask<Model>] {
+    public func activeTasks() -> [CryoUploadTask<Model>] {
         tasks.values.filter { $0.state != .completed && $0.state != .cancelled }
     }
     /// 获取所有已完成任务
     ///
     /// - Returns: 已完成任务列表
-    public func completedTasks() -> [UploadTask<Model>] {
+    public func completedTasks() -> [CryoUploadTask<Model>] {
         tasks.values.filter { $0.state == .completed }
     }
     /// 获取所有已失败任务
     ///
     /// - Returns: 已失败任务列表
-    public func failedTasks() -> [UploadTask<Model>] {
+    public func failedTasks() -> [CryoUploadTask<Model>] {
         tasks.values.filter { $0.state == .failed }
     }
     /// 获取所有已取消任务
     ///
     /// - Returns: 已取消任务列表
-    public func cancelledTasks() -> [UploadTask<Model>] {
+    public func cancelledTasks() -> [CryoUploadTask<Model>] {
         tasks.values.filter { $0.state == .cancelled }
     }
     /// 获取指定任务
     ///
     /// - Parameter id: 任务ID
     /// - Returns: 指定上传任务
-    public func getTask(id: UUID) -> UploadTask<Model>? {
+    public func getTask(id: UUID) -> CryoUploadTask<Model>? {
         tasks[id]
     }
     /// 获取所有任务ID

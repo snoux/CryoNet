@@ -3,7 +3,7 @@ import Alamofire
 import XCTest
 @testable import CryoNet
 
-private actor TestTokens: TokenManagerProtocol {
+private actor TestTokens: CryoTokenManaging {
     var calls = 0
     var token: String? = "old"
     func getToken() async -> String? { token }
@@ -69,7 +69,7 @@ final class LifecycleStub: URLProtocol {
 
 final class NetworkLifecycleTests: XCTestCase {
     private let base = "https://example.invalid"
-    private struct Payload: JSONParseable, Codable, Sendable { let value: Int }
+    private struct Payload: CryoJSONParseable, Codable, Sendable { let value: Int }
 
     private func network(_ tokens: TestTokens = TestTokens()) -> CryoNet {
         let config = URLSessionConfiguration.ephemeral
@@ -78,25 +78,24 @@ final class NetworkLifecycleTests: XCTestCase {
             $0.baseURL = base
             $0.session = Session(configuration: config)
             $0.tokenManager = tokens
-            $0.interceptor = DefaultInterceptor()
         }
     }
 
     func testParallel401AndBoundedRetry() async throws {
         let tokens = TestTokens()
         let net = network(tokens)
-        let model = RequestModel(path: "/auth", method: .get)
+        let model = CryoEndpoint(path: "/auth", method: .get)
         let first = net.request(model)
         let second = net.request(model)
-        async let a = first.interceptModelAsync(Payload.self)
-        async let b = second.interceptModelAsync(Payload.self)
+        async let a = first.model(Payload.self)
+        async let b = second.model(Payload.self)
         let results = try await [a.value, b.value]
         XCTAssertEqual(results, [42, 42])
         let calls = await tokens.calls
         XCTAssertEqual(calls, 1)
         let denied = net.request(.init(path: "/always", method: .get))
         do {
-            _ = try await denied.interceptJSONAsync()
+            _ = try await denied.fullJSON()
             XCTFail("401 should fail")
         } catch let failure as CryoFailure {
             XCTAssertEqual(failure.kind, .authenticationExpired)
@@ -105,7 +104,7 @@ final class NetworkLifecycleTests: XCTestCase {
     }
 
     func testChangedRevisionRejectsRefresh() async {
-        let session = DefaultAuthenticationSessionManager(isAuthenticated: true)
+        let session = CryoDefaultAuthenticationSessionManager(isAuthenticated: true)
         let revision = await session.revision
         await session.markAuthenticated()
         let tokens = TestTokens()
@@ -119,8 +118,8 @@ final class NetworkLifecycleTests: XCTestCase {
     func testAsyncCancellationDoesNotCancelAnotherSubscriber() async {
         let net = network()
         let shared = net.request(.init(path: "/wait", method: .get))
-        shared.responseData { _ in XCTFail() }
-        let reader = Task { try await shared.responseDataAsync() }
+        shared.rawData { _ in XCTFail() }
+        let reader = Task { try await shared.rawData() }
         try? await Task.sleep(nanoseconds: 30_000_000)
         reader.cancel()
         if case .failure(let error) = await reader.result { XCTAssertTrue(error is CancellationError) }
@@ -128,7 +127,7 @@ final class NetworkLifecycleTests: XCTestCase {
         shared.request.cancel()
 
         let sole = net.request(.init(path: "/wait", method: .get))
-        let only = Task { try await sole.interceptJSONAsync() }
+        let only = Task { try await sole.fullJSON() }
         try? await Task.sleep(nanoseconds: 30_000_000)
         only.cancel()
         _ = await only.result
@@ -138,13 +137,13 @@ final class NetworkLifecycleTests: XCTestCase {
     func testFragmentsForSingleSSEAndJSON() async throws {
         let net = network()
         var messages = [String]()
-        for try await text in net.streamRequest(.streamRequest(path: "/stream")).sseStream() {
+        for try await text in net.streamRequest(.init(path: "/stream", method: .get)).sseStream() {
             messages.append(text)
         }
         XCTAssertEqual(messages, ["中文\n😀"])
         for (path, expected) in [("/lines", [1, 2]), ("/document", [42])] {
             var values = [Int]()
-            for try await item in net.streamRequest(.streamRequest(path: path)).autoDecodableStream(Payload.self) {
+            for try await item in net.streamRequest(.init(path: path, method: .get)).autoDecodableStream(Payload.self) {
                 values.append(item.value)
             }
             XCTAssertEqual(values, expected)
@@ -181,7 +180,7 @@ final class NetworkLifecycleTests: XCTestCase {
 
     @MainActor func testRetryBudgetAndOverflowTerminate() async {
         for (path, kind) in [("/limited", CryoFailure.Kind.http), ("/stream", .decoding)] {
-            let policy = SSEConfiguration(maximumRetries: 0, maximumLineBytes: 8)
+            let policy = CryoSSEConfiguration(maximumRetries: 0, maximumLineBytes: 8)
             let stream = network().sseClient(path: path, configuration: policy, lastEventID: "abc")
             let done = expectation(description: path)
             stream.connect { update in
@@ -196,7 +195,7 @@ final class NetworkLifecycleTests: XCTestCase {
     }
 
     func testDownloadResumeReusesRequestAndRestartUsesNewOne() async throws {
-        let manager = DownloadManager(maxConcurrentDownloads: 1, session: network().getConfiguration().session)
+        let manager = CryoDownloadManager(maxConcurrentDownloads: 1, session: network().getConfiguration().session)
         let first = await manager.startDownload(pathOrURL: base + "/wait")
         let original = await manager.getTaskInfo(id: first)?.response
         XCTAssertNotNil(original)
@@ -220,9 +219,9 @@ final class NetworkLifecycleTests: XCTestCase {
     }
 
     func testUploadDeleteReleasesSlot() async throws {
-        let manager = UploadManager<Payload>(uploadURL: URL(string: base + "/wait")!, maxConcurrentUploads: 1,
-                                             interceptor: DefaultInterceptor(), session: network().getConfiguration().session)
-        let file = UploadFileItem(data: Data([1]), fileName: "test.txt")
+        let manager = CryoUploadManager<Payload>(uploadURL: URL(string: base + "/wait")!, maxConcurrentUploads: 1,
+                                             interceptor: CryoDefaultInterceptor(), session: network().getConfiguration().session)
+        let file = CryoUploadFile(data: Data([1]), fileName: "test.txt")
         let a = await manager.addTask(files: [file])
         let b = await manager.addTask(files: [file])
         await manager.startTask(id: a)
@@ -238,9 +237,9 @@ final class NetworkLifecycleTests: XCTestCase {
         let tokens = TestTokens()
         let net = network(tokens)
         let session = net.getConfiguration().session
-        let interceptor = DefaultInterceptor()
-        let download = DownloadManager(interceptor: interceptor, tokenManager: tokens, session: session)
-        let upload = UploadManager<Payload>(uploadURL: URL(string: base + "/auth")!, interceptor: interceptor,
+        let interceptor = CryoDefaultInterceptor()
+        let download = CryoDownloadManager(interceptor: interceptor, tokenManager: tokens, session: session)
+        let upload = CryoUploadManager<Payload>(uploadURL: URL(string: base + "/auth")!, interceptor: interceptor,
                                             tokenManager: tokens, session: session)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -284,12 +283,12 @@ final class NetworkLifecycleTests: XCTestCase {
         let original = Data("keep".utf8)
         try original.write(to: file)
         let failed = expectation(description: "403")
-        let interceptor = DefaultInterceptor(handleFailure: { error, _ in
+        let interceptor = CryoDefaultInterceptor(handleFailure: { error, _ in
             XCTAssertEqual(error.statusCode, 403)
             XCTAssertNotNil(error.responseData)
             failed.fulfill()
         })
-        let manager = DownloadManager(interceptor: interceptor, session: network().getConfiguration().session)
+        let manager = CryoDownloadManager(interceptor: interceptor, session: network().getConfiguration().session)
         let id = await manager.startDownload(pathOrURL: base + "/denied", destination: file)
         await fulfillment(of: [failed], timeout: 3)
         let state = await manager.getTaskInfo(id: id)?.state
@@ -299,7 +298,7 @@ final class NetworkLifecycleTests: XCTestCase {
 
     func testStreamCancellationOnlyStopsLastConsumer() async throws {
         let net = network()
-        let stream = net.streamRequest(.streamRequest(path: "/wait"))
+        let stream = net.streamRequest(.init(path: "/wait", method: .get))
         func reader() -> Task<Void, Error> {
             let subscription = stream.dataStream()
             return Task {
@@ -322,7 +321,7 @@ final class NetworkLifecycleTests: XCTestCase {
         XCTAssertFalse(refreshed)
     }
 
-    private final class EmptyRefresh: DefaultTokenManager, @unchecked Sendable {
+    private final class EmptyRefresh: CryoDefaultTokenManager, @unchecked Sendable {
         override func refreshToken() async -> String? { "" }
     }
 
@@ -343,7 +342,7 @@ final class NetworkLifecycleTests: XCTestCase {
             }
         }
         _ = try await net.request(.init(path: "/document?param=hidden"),
-                                  parameters: ["pin": "hidden", "password": "hidden"]).responseDataAsync()
+                                  parameters: ["pin": "hidden", "password": "hidden"]).rawData()
         await fulfillment(of: [logged], timeout: 2)
     }
     #endif

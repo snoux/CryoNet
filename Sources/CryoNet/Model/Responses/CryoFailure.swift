@@ -27,7 +27,7 @@ public struct CryoFailure: LocalizedError, @unchecked Sendable {
         /// 请求被主动取消。
         case cancelled
 
-        /// 调用 `intercept***` 系列 API 时未配置响应拦截器。
+        /// 调用 业务解析系列 API 时未配置响应拦截器。
         case interceptorMissing
 
         /// 无法归类到其他已知类别的错误。

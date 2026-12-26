@@ -1,7 +1,7 @@
 import Foundation
 
 /// 一个由空行结束的 SSE 消息。data 保留原始文本，多行以 LF 连接。
-public struct SSEEvent: Equatable, Sendable {
+public struct CryoSSEEvent: Equatable, Sendable {
     /// 最近一次有效 id，可能继承自之前的事件。空 id 会清除游标。
     public let id: String?
     /// 未指定事件类型时为 message。
@@ -19,13 +19,13 @@ struct SSEParser {
         /// 更新续传位置，nil 清空游标。
         case cursor(String?)
         /// 需要交付给业务层的完整消息。
-        case event(SSEEvent)
+        case event(CryoSSEEvent)
         /// 缓冲超限，调用方必须终止本次订阅。
         case overflow
     }
 
     /// 当前连接的缓冲限制。
-    private let configuration: SSEConfiguration
+    private let configuration: CryoSSEConfiguration
     /// 当前事件已占用的字节预算。
     private var eventBytes = 0
     /// 未结束行的原始字节，避免分包截断多字节字符。
@@ -47,7 +47,7 @@ struct SSEParser {
     /// - Parameters:
     ///   - lastID: 上次已交付的游标，默认无。
     ///   - configuration: 行和事件缓冲限制。
-    init(lastID: String? = nil, configuration: SSEConfiguration = .init()) {
+    init(lastID: String? = nil, configuration: CryoSSEConfiguration = .init()) {
         self.configuration = configuration
         self.lastID = lastID
     }
@@ -94,7 +94,7 @@ struct SSEParser {
                 self.pendingID = nil
             }
             if !data.isEmpty {
-                output.append(.event(SSEEvent(id: lastID, event: name.isEmpty ? "message" : name,
+                output.append(.event(CryoSSEEvent(id: lastID, event: name.isEmpty ? "message" : name,
                                               data: data.joined(separator: "\n"))))
                 data.removeAll(keepingCapacity: true)
             }

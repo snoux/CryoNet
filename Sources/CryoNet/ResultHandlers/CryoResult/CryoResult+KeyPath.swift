@@ -29,7 +29,7 @@ public extension CryoResult {
     ///   - failure: HTTP、业务、路径或编码失败，缺失路径为 decoding。
     /// - Returns: 当前请求，可继续注册其他回调。
     @discardableResult
-    func interceptData(keyPath: String? = nil, success: @escaping (Data) -> Void,
+    func data(keyPath: String? = nil, success: @escaping (Data) -> Void,
                        failure: @escaping (CryoFailure) -> Void = { _ in }) -> Self {
         selected(keyPath, transform: { $0 }, success: success, failure: failure)
     }
@@ -37,26 +37,26 @@ public extension CryoResult {
     /// 返回提取后的业务字节，指定路径时返回选中节点的 JSON 编码。
     /// - Parameter keyPath: 从 extractData 输出开始的点分路径，nil 保留原字节。
     /// - Throws: 请求、业务或路径失败抛出 CryoFailure，取消时抛出 CancellationError。
-    func interceptDataAsync(keyPath: String? = nil) async throws -> Data {
+    func data(keyPath: String? = nil) async throws -> Data {
         try await selectedAsync(keyPath) { $0 }
     }
 
-    /// 从 extractData 的结果读取一个 JSON 节点。省略整个 keyPath 参数的旧重载返回完整响应。
+    /// 从 extractData 的结果读取一个 JSON 节点。完整响应使用 fullJSON()。
     /// - Parameters:
     ///   - keyPath: 业务路径，如 list.0，显式 nil 表示整个提取结果。
     ///   - success: 选中的 JSON，支持对象、数组和标量。
     ///   - failure: 请求或解析失败时收到的统一错误。
     /// - Returns: 当前请求。
     @discardableResult
-    func interceptJSON(keyPath: String?, success: @escaping (JSON) -> Void,
+    func json(keyPath: String? = nil, success: @escaping (JSON) -> Void,
                        failure: @escaping (CryoFailure) -> Void = { _ in }) -> Self {
         selected(keyPath, transform: { try JSON(data: $0, options: .fragmentsAllowed) }, success: success, failure: failure)
     }
 
-    /// 读取业务 JSON。无参数的旧重载返回完整响应。
+    /// 读取业务 JSON。完整响应使用 fullJSON()。
     /// - Parameter keyPath: 从 extractData 输出开始的路径，显式 nil 表示整个业务结果。
     /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。
-    func interceptJSONAsync(keyPath: String?) async throws -> JSON {
+    func json(keyPath: String? = nil) async throws -> JSON {
         try await selectedAsync(keyPath) { try JSON(data: $0, options: .fragmentsAllowed) }
     }
 
@@ -68,7 +68,7 @@ public extension CryoResult {
     ///   - failure: 请求、路径缺失或类型不匹配时收到的统一错误。
     /// - Returns: 当前请求。
     @discardableResult
-    func interceptModel<T: Decodable>(type: T.Type, keyPath: String?, success: @escaping (T) -> Void,
+    func model<T: Decodable>(_ type: T.Type, keyPath: String? = nil, success: @escaping (T) -> Void,
                        failure: @escaping (CryoFailure) -> Void = { _ in }) -> Self {
         selected(keyPath, transform: { try JSONDecoder().decode(T.self, from: $0) }, success: success, failure: failure)
     }
@@ -79,7 +79,7 @@ public extension CryoResult {
     ///   - keyPath: 相对 extractData 结果的点分路径，nil 使用整个业务结果。
     /// - Returns: 解码后的单个值。
     /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。
-    func interceptModelAsync<T: Decodable>(_ type: T.Type, keyPath: String?) async throws -> T {
+    func model<T: Decodable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
         try await selectedAsync(keyPath) { try JSONDecoder().decode(T.self, from: $0) }
     }
 
@@ -91,7 +91,7 @@ public extension CryoResult {
     ///   - failure: 请求、路径缺失或类型不匹配时收到的统一错误。
     /// - Returns: 当前请求。
     @discardableResult
-    func interceptModelArray<T: Decodable>(type: T.Type, keyPath: String?, success: @escaping ([T]) -> Void,
+    func models<T: Decodable>(_ type: T.Type, keyPath: String? = nil, success: @escaping ([T]) -> Void,
                        failure: @escaping (CryoFailure) -> Void = { _ in }) -> Self {
         selected(keyPath, transform: { try JSONDecoder().decode([T].self, from: $0) }, success: success, failure: failure)
     }
@@ -102,7 +102,7 @@ public extension CryoResult {
     ///   - keyPath: 相对 extractData 结果的点分路径，nil 使用整个业务结果。
     /// - Returns: 解码后的数组。
     /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。
-    func interceptModelArrayAsync<T: Decodable>(_ type: T.Type, keyPath: String?) async throws -> [T] {
+    func models<T: Decodable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
         try await selectedAsync(keyPath) { try JSONDecoder().decode([T].self, from: $0) }
     }
 

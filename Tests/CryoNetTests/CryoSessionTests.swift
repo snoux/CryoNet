@@ -4,7 +4,7 @@ import XCTest
 @testable import CryoNet
 
 /// 仅由主线程测试和主线程会话读写。
-private final class TestStore: SessionTokenStoring, @unchecked Sendable {
+private final class TestStore: CryoTokenStoring, @unchecked Sendable {
     var value: String?
     var fails = false
     func load() throws -> String? {
@@ -28,9 +28,11 @@ final class CryoSessionTests: XCTestCase {
         return CryoNet {
             $0.baseURL = "https://example.invalid"
             $0.session = Session(configuration: config)
-            $0.useSession(session, responseConfig: ResponseConfig(
+            $0.authSession = session
+            $0.responseConfig = CryoResponseConfiguration(
                 isSuccess: { _ in codes.isEmpty }, extractBusinessCode: { _, _ in 99 }
-            ), expiredBusinessCodes: codes)
+            )
+            $0.failureHandler = .init(expiredBusinessCodes: codes)
         }
     }
 
@@ -65,7 +67,7 @@ final class CryoSessionTests: XCTestCase {
         let revision = session.revision
         for invalid in ["", " ", "a\rb", "x\ny", "Bearer old"] {
             XCTAssertThrowsError(try session.login(token: invalid))
-            XCTAssertThrowsError(try KeychainTokenStore(service: UUID().uuidString).save(invalid))
+            XCTAssertThrowsError(try CryoKeychainStore(service: UUID().uuidString).save(invalid))
         }
         store.fails = true
         XCTAssertThrowsError(try session.login(token: "changed"))
@@ -106,17 +108,17 @@ final class CryoSessionTests: XCTestCase {
         try session.login(token: "old")
         let revision = session.revision
         let net = client(session)
-        _ = try await net.request(.init(path: "/auth", method: .get)).interceptJSONAsync()
+        _ = try await net.request(.init(path: "/auth", method: .get)).fullJSON()
         XCTAssertEqual(store.value, "new")
         XCTAssertEqual(session.revision, revision)
-        _ = try? await net.request(.init(path: "/denied", method: .get)).interceptJSONAsync()
+        _ = try? await net.request(.init(path: "/denied", method: .get)).fullJSON()
         XCTAssertTrue(session.isLoggedIn)
         var changes = [Bool]()
         session.onLoginChange = { changes.append($0) }
         let first = net.request(.init(path: "/always", method: .get))
         let second = net.request(.init(path: "/always", method: .get))
-        _ = try? await first.interceptJSONAsync()
-        _ = try? await second.interceptJSONAsync()
+        _ = try? await first.fullJSON()
+        _ = try? await second.fullJSON()
         XCTAssertEqual(changes, [false])
         XCTAssertNil(store.value)
     }
@@ -127,7 +129,7 @@ final class CryoSessionTests: XCTestCase {
         for code in [98, 99] {
             let net = client(session, codes: [code])
             do {
-                _ = try await net.request(.init(path: "/document", method: .get)).interceptJSONAsync()
+                _ = try await net.request(.init(path: "/document", method: .get)).fullJSON()
                 XCTFail()
             } catch let failure as CryoFailure {
                 XCTAssertEqual(failure.businessCode, 99)
@@ -142,7 +144,7 @@ final class CryoSessionTests: XCTestCase {
         try session.login(token: "old")
         let net = client(session)
         do {
-            _ = try await net.request(.init(path: "/auth", method: .get)).interceptJSONAsync()
+            _ = try await net.request(.init(path: "/auth", method: .get)).fullJSON()
             XCTFail()
         } catch let failure as CryoFailure {
             XCTAssertEqual(failure.statusCode, 401)

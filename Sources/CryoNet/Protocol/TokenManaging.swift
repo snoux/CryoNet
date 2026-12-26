@@ -3,20 +3,20 @@ import SwiftyJSON
 
 // MARK: - Token 管理协议与默认实现
 
-/// `TokenManagerProtocol` 定义访问和管理 Token 的接口，支持异步获取、设置和刷新。
+/// `CryoTokenManaging` 定义访问和管理 Token 的接口，支持异步获取、设置和刷新。
 ///
 /// 可自定义实现以适配不同的 Token 存储、刷新逻辑（如 OAuth、JWT、API Key 等）。
 ///
 /// ### 使用示例
 /// ```swift
-/// class MyTokenManager: TokenManagerProtocol {
+/// class MyTokenManager: CryoTokenManaging {
 ///     func getToken() async -> String? { ... }
 ///     func setToken(_ newToken: String) async { ... }
 ///     func clearToken() async { ... }
 ///     func refreshToken() async -> String? { ... }
 /// }
 /// ```
-public protocol TokenManagerProtocol: Sendable {
+public protocol CryoTokenManaging: Sendable {
     /// 并发刷新按此对象的身份合并。引用类型默认使用自身，值类型可返回共享凭证存储。
     var refreshIdentity: AnyObject? { get }
     /// 获取当前 Token
@@ -29,7 +29,7 @@ public protocol TokenManagerProtocol: Sendable {
     func refreshToken() async -> String?
 }
 
-public extension TokenManagerProtocol {
+public extension CryoTokenManaging {
     var refreshIdentity: AnyObject? {
         type(of: self) is AnyObject.Type ? self as AnyObject : nil
     }

@@ -1,26 +1,6 @@
 import Alamofire
 import Foundation
 
-/// 决定单个接口使用哪一套请求和响应处理逻辑，不修改共享客户端。
-public enum RequestInterception: Sendable {
-    /// 同源沿用客户端配置。跨源只复用可分离的响应规则，不携带原会话。
-    case inherit
-    /// 跳过 CryoNet 拦截器，请用 response 系列读取结果。HTTP 状态校验仍生效。
-    case disabled
-    /// 使用指定拦截器代替全局拦截器。跨源时仅提供空的凭证管理器。
-    case custom(RequestInterceptorProtocol)
-    /// 仅替换成功判断、数据和错误字段提取规则。同源保留原会话与全局失败回调。
-    case response(ResponseStructureConfig)
-}
-
-/// 单个请求对客户端凭证的使用方式。两种模式均不会把客户端凭证传给其他源。
-public enum RequestTokenPolicy: Sendable {
-    /// 同源且启用拦截器时允许读取客户端 Token，并按会话配置处理失效。
-    case automatic
-    /// 跳过自动鉴权、刷新和会话失效处理，保留响应解析。适合登录和公开接口。
-    case disabled
-}
-
 /// 源由协议、主机和有效端口共同确定。无可信基础地址时拒绝继承凭证。
 struct HTTPOrigin: Equatable, Sendable {
     let scheme: String
@@ -61,63 +41,52 @@ struct OriginRedirect: RedirectHandler {
 /// 请求适配和响应解析分开选择。匿名请求不会安装登录会话的重试器。
 struct RequestPolicy {
     let headers: HTTPHeaders
-    let response: RequestInterceptorProtocol?
-    let adapter: InterceptorAdapter?
+    let response: CryoRequestIntercepting
+    let adapter: InterceptorAdapter
     let context: RequestAuthenticationContext?
+    let tokens: CryoTokenManaging
+    let extra: CryoRequestAdapter?
 
-    init(_ model: RequestModel, config: CryoNetConfiguration, headers explicit: [HTTPHeader],
-         override: RequestInterceptorProtocol?) {
-        let same = HTTPOrigin.matches(config.baseURL, model.fullURL(with: config.baseURL))
-        let mode = override.map(RequestInterception.custom) ?? model.interception
+    init(_ model: CryoEndpoint, config: CryoNetConfiguration, headers explicit: [HTTPHeader]) {
+        let url = model.fullURL(with: config.baseURL)
+        let same = HTTPOrigin.matches(config.baseURL, url)
+        let target = HTTPOrigin(URL(string: url))
+        let independent = model.credentials
+        let trusted = same || (!model.useBaseURL && independent != nil
+            && independent !== config.authSession && independent !== (config.tokenManager as? CryoSession))
+        let authenticated = trusted && target != nil && (model.shouldSendToken ?? config.sendToken)
+        let selectedSession = independent ?? config.authSession
+        tokens = authenticated ? (selectedSession ?? config.tokenManager) : CryoDefaultTokenManager()
+        let additional = model.extraAdapter ?? (same ? config.requestAdapter : nil)
+        extra = additional is CryoDisabledAdapter ? nil : additional
         var headers = HTTPHeaders()
         if same {
-            for header in config.basicHeaders { headers.update(header) }
+            for header in config.defaultHeaders { headers.update(header) }
         }
-        let enabled: Bool
-        if case .disabled = mode { enabled = false } else { enabled = model.tokenPolicy == .automatic }
-        if !enabled { headers.remove(name: "Authorization") }
+        if !authenticated || selectedSession != nil { headers.remove(name: "Authorization") }
         for header in explicit { headers.update(header) }
         self.headers = headers
 
-        let source: RequestInterceptorProtocol?
-        let rules: ResponseStructureConfig?
-        switch mode {
-        case .inherit: source = config.interceptor; rules = nil
-        case .disabled: source = nil; rules = nil
-        case .custom(let value): source = value; rules = nil
-        case .response(let value): source = config.interceptor; rules = value
-        }
-
-        let authenticated = same && enabled
-        let selected: RequestInterceptorProtocol?
-        if let bound = source as? SessionInterceptor {
-            selected = bound.configured(rules: rules, authenticated: authenticated)
-        } else if let rules {
-            let handler = source as? CryoFailureHandling
-            selected = DefaultInterceptor(responseConfig: rules, authenticationSession: authenticated
-                ? (source as? AuthenticationSessionProviding)?.authenticationSession : nil) {
-                handler?.handleFailure($0, request: $1)
-            }
+        let handler = model.failures.inherits || model.failures.silent ? config.failureHandler : model.failures
+        let quiet = model.failures.silent || handler.silent
+        let rules = model.rules ?? config.responseConfig
+        let bound: CryoDefaultInterceptor
+        if authenticated, let selectedSession {
+            bound = SessionInterceptor(session: selectedSession, responseConfig: rules,
+                                       businessCodes: handler.codes, statusCodes: handler.statuses,
+                                       onExpired: quiet ? nil : handler.expired,
+                                       handleFailure: quiet ? nil : handler.ordinary)
         } else {
-            selected = source
+            bound = CryoDefaultInterceptor(responseConfig: rules, handleFailure: quiet ? nil : handler.ordinary)
         }
-        response = selected
-        var outbound = source
-        if source is SessionInterceptor { outbound = selected }
-        if !authenticated {
-            // 不运行跨源继承的适配逻辑。显式指定第三方适配器可自行添加第三方请求头。
-            switch mode {
-            case .custom where enabled && !(source is SessionInterceptor): break
-            default: outbound = nil
-            }
-        }
-        let auth = authenticated ? (outbound as? AuthenticationSessionProviding)?.authenticationSession : nil
+        response = bound
+        let auth = bound.authenticationSession
         let context = auth == nil ? nil : RequestAuthenticationContext()
         self.context = context
-        adapter = outbound.map {
-            InterceptorAdapter(interceptor: $0, tokenManager: authenticated ? config.tokenManager : DefaultTokenManager(),
-                               authenticationSession: auth, authenticationContext: context,
-                               expectedOrigin: HTTPOrigin(URL(string: model.fullURL(with: config.baseURL))))
-        }
+        let adapter = InterceptorAdapter(interceptor: bound, tokenManager: tokens,
+                                         authenticationSession: auth, authenticationContext: context,
+                                         expectedOrigin: target)
+        adapter.additionalAdapter = extra
+        self.adapter = adapter
     }
 }

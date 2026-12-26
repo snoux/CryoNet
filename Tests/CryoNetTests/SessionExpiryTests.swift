@@ -14,18 +14,20 @@ final class SessionExpiryTests: XCTestCase {
         return CryoNet {
             $0.baseURL = "https://example.invalid"
             $0.session = Session(configuration: config)
-            $0.useSession(session, responseConfig: ResponseConfig(
+            $0.authSession = session
+            $0.responseConfig = CryoResponseConfiguration(
                 isSuccess: { $0["result"].int == nil },
                 extractFailureReason: { json, _ in json["hint"].string },
                 extractBusinessCode: { json, _ in json["result"].int }
-            ), expiredBusinessCodes: codes, expiredHTTPStatusCodes: statuses,
-            onSessionExpired: expired, handleFailure: global)
+            )
+            $0.failureHandler = .init(expiredHTTPStatusCodes: statuses, expiredBusinessCodes: codes,
+                                      onSessionExpired: expired, onFailure: { global?($0, nil) })
         }
     }
 
     private func failure(_ net: CryoNet, _ path: String) async throws -> CryoFailure {
         do {
-            _ = try await net.request(.init(path: path, method: .get)).interceptJSONAsync()
+            _ = try await net.request(.init(path: path, method: .get)).fullJSON()
             XCTFail("应抛出 CryoFailure")
             throw URLError(.unknown)
         } catch let error as CryoFailure { return error }
@@ -43,12 +45,12 @@ final class SessionExpiryTests: XCTestCase {
         }, global: { _, _ in XCTFail("失效不应二次提示") })
         let result = net.request(.init(path: "/conflict", method: .get))
         let local = expectation(description: "局部失败")
-        result.interceptJSON(success: { _ in XCTFail() }, failure: {
+        result.fullJSON(success: { _ in XCTFail() }, failure: {
             XCTAssertEqual($0.message, "会话已结束")
             local.fulfill()
         })
         do {
-            _ = try await result.interceptJSONAsync()
+            _ = try await result.fullJSON()
             XCTFail()
         } catch let error as CryoFailure {
             XCTAssertEqual(error.kind, .http)
@@ -129,7 +131,7 @@ final class SessionExpiryTests: XCTestCase {
     }
 
     @MainActor func testRefreshAndCleanupFailuresDoNotNotify() async throws {
-        struct Locked: SessionTokenStoring {
+        struct Locked: CryoTokenStoring {
             func load() throws -> String? { "old" }
             func save(_ token: String) throws {}
             func delete() throws { throw CocoaError(.fileWriteNoPermission) }
@@ -146,7 +148,7 @@ final class SessionExpiryTests: XCTestCase {
         let valid = CryoSession { _ in "new" }
         try valid.login(token: "old")
         let net = client(valid, expired: { _ in XCTFail() })
-        _ = try await net.request(.init(path: "/auth", method: .get)).interceptJSONAsync()
+        _ = try await net.request(.init(path: "/auth", method: .get)).fullJSON()
         XCTAssertTrue(valid.isLoggedIn)
         try valid.logout()
     }
@@ -156,7 +158,7 @@ final class SessionExpiryTests: XCTestCase {
         try session.login(token: "same")
         var notifications = 0
         let net = client(session, expired: { _ in notifications += 1 })
-        let interceptor = try XCTUnwrap(net.getConfiguration().interceptor as? SessionInterceptor)
+        let interceptor = try XCTUnwrap(RequestPolicy(.init(path: "/"), config: net.getConfiguration(), headers: []).response as? SessionInterceptor)
         let old = CryoFailure(kind: .authenticationExpired, message: "旧请求", statusCode: 401,
                               authenticationRevision: session.revision)
         try session.login(token: "same")
@@ -197,7 +199,7 @@ final class SessionExpiryTests: XCTestCase {
         }
     }
 
-    private struct Payload: JSONParseable, Codable, Sendable { let value: Int }
+    private struct Payload: CryoJSONParseable, Codable, Sendable { let value: Int }
 
     @MainActor func testUploadAndDownloadUseSessionRouting() async throws {
         let session = CryoSession()
@@ -209,9 +211,9 @@ final class SessionExpiryTests: XCTestCase {
             expired.fulfill()
         }, global: { _, _ in XCTFail("转发了已处理的失效") })
         let config = net.getConfiguration()
-        let interceptor = try XCTUnwrap(config.interceptor as? DefaultInterceptor)
+        let interceptor = try XCTUnwrap(RequestPolicy(.init(path: "/"), config: config, headers: []).response as? CryoDefaultInterceptor)
         let url = URL(string: "https://example.invalid/conflict")!
-        let upload = UploadManager<Payload>(uploadURL: url, interceptor: interceptor,
+        let upload = CryoUploadManager<Payload>(uploadURL: url, interceptor: interceptor,
                                             tokenManager: session, session: config.session)
         let uploaded = expectation(description: "上传失败")
         await upload.uploadDidUpdate { if $0.state == .failed { uploaded.fulfill() } }
@@ -221,7 +223,7 @@ final class SessionExpiryTests: XCTestCase {
         await fulfillment(of: [uploaded], timeout: 2)
         XCTAssertFalse(session.isLoggedIn)
 
-        let download = DownloadManager(interceptor: interceptor, tokenManager: session, session: config.session)
+        let download = CryoDownloadManager(interceptor: interceptor, tokenManager: session, session: config.session)
         let downloaded = expectation(description: "下载失败")
         await download.onDownloadDidUpdate { if $0.state == .failed { downloaded.fulfill() } }
         try session.login(token: "second")
@@ -241,7 +243,7 @@ final class SessionExpiryTests: XCTestCase {
             count += 1
         }, global: { _, _ in XCTFail() })
         let result = net.request(.init(path: "/expired", method: .get))
-        _ = try? await result.interceptJSONAsync()
+        _ = try? await result.fullJSON()
         XCTAssertEqual(result.request.retryCount, 1)
         XCTAssertEqual(count, 1)
         XCTAssertFalse(session.isLoggedIn)
@@ -259,19 +261,21 @@ final class SessionExpiryTests: XCTestCase {
         let net = CryoNet {
             $0.baseURL = "https://example.invalid"
             $0.session = Session(configuration: config)
-            let rules = ResponseConfig(extractBusinessCode: { json, _ in
+            let rules = CryoResponseConfiguration(extractBusinessCode: { json, _ in
                 extracted.fulfill()
                 return json["result"].int
             })
-            $0.useSession(session, responseConfig: rules, expiredBusinessCodes: [77]) { failure, request in
+            $0.authSession = session
+            $0.responseConfig = rules
+            $0.failureHandler = .init(expiredBusinessCodes: [77], onFailure: { failure in
                 XCTAssertEqual(failure.statusCode, 403)
-                XCTAssertNotNil(request)
+                XCTAssertEqual(failure.businessCode, 77)
                 forwarded.fulfill()
-            }
+            })
         }
         let result = net.request(.init(path: "/blocked", method: .get))
-        result.interceptJSON(success: { _ in XCTFail() })
-        _ = try? await result.interceptJSONAsync()
+        result.fullJSON(success: { _ in XCTFail() })
+        _ = try? await result.fullJSON()
         await fulfillment(of: [extracted, forwarded], timeout: 2)
         XCTAssertFalse(session.isLoggedIn)
     }

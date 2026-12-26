@@ -3,15 +3,15 @@ import SwiftyJSON
 
 // MARK: - 响应结构配置协议
 
-/// `ResponseStructureConfig` 响应结构配置协议。
+/// `CryoResponseConfigurable` 响应结构配置协议。
 ///
 /// 用户可通过闭包或自定义类型，声明响应是否成功、如何提取业务数据、失败时如何提取业务失败原因。
 ///
 /// - Note:
-///   - 在 `DefaultInterceptor` 中，网络层错误（AFError/URLError）与 HTTP 非 2xx 会先返回失败，
+///   - 在 `CryoDefaultInterceptor` 中，网络层错误（AFError/URLError）与 HTTP 非 2xx 会先返回失败，
 ///     仅在 HTTP 2xx 且可解析 JSON 时才进入 `isSuccess` 和 `extractData`。
-///   - 使用 `useSession` 时，非 2xx 的 JSON 正文也会用于提取失败文案和业务码。
-public protocol ResponseStructureConfig: Sendable {
+///   - 非 2xx 的 JSON 正文也会用于提取失败文案和业务码。
+public protocol CryoResponseConfigurable: Sendable {
     /// 判断响应是否成功
     ///
     /// - Note:
@@ -44,8 +44,8 @@ public protocol ResponseStructureConfig: Sendable {
 }
 
 // MARK: - 协议扩展：提供默认实现
-public extension ResponseStructureConfig {
-    /// 默认实现：业务层默认成功（网络层成功由 `DefaultInterceptor` 先行判断）
+public extension CryoResponseConfigurable {
+    /// 默认实现：业务层默认成功（网络层成功由 `CryoDefaultInterceptor` 先行判断）
     func isSuccess(json: JSON) -> Bool {
         true
     }

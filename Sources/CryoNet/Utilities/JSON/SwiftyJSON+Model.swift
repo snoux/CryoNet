@@ -9,7 +9,7 @@ import SwiftyJSON
 /// 支持 String、Int、Double、Bool 等常见类型的自动推断。
 ///
 /// - Note: 内部使用，您无需直接使用此类型
-public struct JSONValue<T> {
+public struct CryoJSONValue<T> {
     let json: JSON
     let keyPath: String
     
@@ -44,10 +44,10 @@ public struct JSONValue<T> {
     }
 }
 
-// MARK: - JSONValue 默认值支持
+// MARK: - CryoJSONValue 默认值支持
 
 /// 支持 `??` 操作符设置默认值（基本类型）
-extension JSONValue {
+extension CryoJSONValue {
     /// 使用 `??` 操作符设置默认值
     ///
     /// ### 使用示例
@@ -60,15 +60,15 @@ extension JSONValue {
     ///   - lhs: JSON 值包装器
     ///   - rhs: 默认值
     /// - Returns: JSON 中的值（如果存在）或默认值
-    public static func ?? (lhs: JSONValue<T>, rhs: T) -> T {
+    public static func ?? (lhs: CryoJSONValue<T>, rhs: T) -> T {
         return lhs.value ?? rhs
     }
 }
 
-// MARK: - JSONValue 嵌套模型支持
+// MARK: - CryoJSONValue 嵌套模型支持
 
-/// 支持嵌套模型解析（JSONParseable 类型）
-extension JSONValue where T: JSONParseable {
+/// 支持嵌套模型解析（CryoJSONParseable 类型）
+extension CryoJSONValue where T: CryoJSONParseable {
     /// 获取嵌套模型值（如果存在且类型匹配）
     var modelValue: T? {
         let jsonValue = json[keyPath]
@@ -94,16 +94,16 @@ extension JSONValue where T: JSONParseable {
     ///   - lhs: JSON 值包装器
     ///   - rhs: 默认模型实例
     /// - Returns: JSON 中的模型（如果存在）或默认模型
-    public static func ?? (lhs: JSONValue<T>, rhs: T) -> T {
+    public static func ?? (lhs: CryoJSONValue<T>, rhs: T) -> T {
         return lhs.modelValue ?? rhs
     }
 }
 
-// MARK: - JSONValue 嵌套模型数组支持
+// MARK: - CryoJSONValue 嵌套模型数组支持
 
-/// 支持嵌套模型数组解析（[JSONParseable] 类型）
-/// 使用条件扩展来处理 Array<Element> 类型，其中 Element 遵循 JSONParseable
-extension JSONValue where T: RangeReplaceableCollection, T.Element: JSONParseable {
+/// 支持嵌套模型数组解析（[CryoJSONParseable] 类型）
+/// 使用条件扩展来处理 Array<Element> 类型，其中 Element 遵循 CryoJSONParseable
+extension CryoJSONValue where T: RangeReplaceableCollection, T.Element: CryoJSONParseable {
     /// 获取嵌套模型数组值（如果存在且类型匹配）
     var modelArrayValue: T? {
         let jsonValue = json[keyPath]
@@ -132,14 +132,14 @@ extension JSONValue where T: RangeReplaceableCollection, T.Element: JSONParseabl
     ///   - lhs: JSON 值包装器
     ///   - rhs: 默认模型数组
     /// - Returns: JSON 中的模型数组（如果存在）或默认数组
-    public static func ?? (lhs: JSONValue<T>, rhs: T) -> T {
+    public static func ?? (lhs: CryoJSONValue<T>, rhs: T) -> T {
         return lhs.modelArrayValue ?? rhs
     }
 }
 
 // MARK: - JSON解析协议
 
-/// JSONParseable 协议
+/// CryoJSONParseable 协议
 ///
 /// 适用于支持从 SwiftyJSON 直接解析的模型。
 ///
@@ -147,7 +147,7 @@ extension JSONValue where T: RangeReplaceableCollection, T.Element: JSONParseabl
 ///
 /// ### 使用示例
 /// ```swift
-/// struct User: JSONParseable {
+/// struct User: CryoJSONParseable {
 ///     let id: Int
 ///     let name: String
 ///     init?(json: JSON) {
@@ -163,7 +163,7 @@ extension JSONValue where T: RangeReplaceableCollection, T.Element: JSONParseabl
 /// - SeeAlso: `JSON.toModel(_:, keyPath:)`, `JSON.toModelArray(_:, keyPath:)`
 /// - Parameters:
 ///   - json: SwiftyJSON.JSON对象
-public protocol JSONParseable {
+public protocol CryoJSONParseable {
     /// 从JSON初始化模型
     /// - Parameter json: SwiftyJSON.JSON对象
     init?(json: JSON)
@@ -171,23 +171,23 @@ public protocol JSONParseable {
 
 // MARK: - Codable 自动桥接支持（测试/临时版本）
 
-/// ⚠️ 测试/临时版本：为同时实现 Codable 的类型提供 JSONParseable 自动桥接
+/// ⚠️ 测试/临时版本：为同时实现 Codable 的类型提供 CryoJSONParseable 自动桥接
 ///
 /// 此功能为测试版本，可能会在后续版本中调整或移除。
-/// 当模型同时实现 `Codable` 和 `JSONParseable` 时，无需手动实现 `init?(json:)`，
+/// 当模型同时实现 `Codable` 和 `CryoJSONParseable` 时，无需手动实现 `init?(json:)`，
 /// 系统会自动使用 Codable 的 Decodable 能力进行解析。
 ///
 /// ### 使用示例
 /// ```swift
 /// // 方式1：自动桥接（最简单，无默认值需求）
-/// struct NewModel: Codable, JSONParseable {
+/// struct NewModel: Codable, CryoJSONParseable {
 ///     let title: String
 ///     var id = UUID()
 ///     // 无需实现 init?(json:) 或 init(from decoder:)，自动从 Codable 桥接
 /// }
 ///
 /// // 方式2：自定义 Decodable 实现（支持默认值）
-/// struct NewModel: Codable, JSONParseable {
+/// struct NewModel: Codable, CryoJSONParseable {
 ///     let title: String
 ///     let status: Int
 ///
@@ -205,7 +205,7 @@ public protocol JSONParseable {
 /// }
 ///
 /// // 方式3：手动实现 init?(json:)（特殊场景）
-/// struct NewModel: Codable, JSONParseable {
+/// struct NewModel: Codable, CryoJSONParseable {
 ///     let title: String
 ///     init?(json: JSON) {
 ///         self.title = json.string("title", defaultValue: "默认标题")
@@ -221,7 +221,7 @@ public protocol JSONParseable {
 ///   - 自动桥接使用 `JSONDecoder` 进行解码，支持所有 Codable 特性（如 CodingKeys、自定义解码等）
 ///   - 性能：需要将 JSON 转换为 Data 再解码，性能略低于直接解析，但可接受
 ///   - **默认值支持**：自动桥接不支持默认值，如需默认值请使用方式2（自定义 `init(from decoder:)`）
-extension JSONParseable where Self: Decodable {
+extension CryoJSONParseable where Self: Decodable {
     /// 从 JSON 自动桥接初始化（使用 Codable）
     ///
     /// ⚠️ 测试/临时版本：此方法会自动将 SwiftyJSON.JSON 转换为 Data，然后使用 JSONDecoder 解码。
@@ -238,7 +238,7 @@ extension JSONParseable where Self: Decodable {
         // 使用 json.rawData() 方法，这是 SwiftyJSON 提供的标准方法
         guard let data = try? json.rawData() else {
             #if DEBUG
-            debugPrint("[JSONParseable] ⚠️ Codable 自动桥接失败: JSON 转 Data 失败")
+            debugPrint("[CryoJSONParseable] ⚠️ Codable 自动桥接失败: JSON 转 Data 失败")
             #endif
             return nil
         }
@@ -256,8 +256,8 @@ extension JSONParseable where Self: Decodable {
             // 解码失败，返回 nil
             // 在 DEBUG 模式下打印错误信息，便于调试
             #if DEBUG
-            debugPrint("[JSONParseable] ⚠️ Codable 自动桥接失败: \(error)")
-            debugPrint("[JSONParseable] JSON 内容: \(json)")
+            debugPrint("[CryoJSONParseable] ⚠️ Codable 自动桥接失败: \(error)")
+            debugPrint("[CryoJSONParseable] JSON 内容: \(json)")
             #endif
             return nil
         }
@@ -279,8 +279,8 @@ public extension JSON {
     /// - Parameters:
     ///   - json: 已选中的业务节点，例如完整响应中的 json["data"]。
     ///   - originalData: 传入 extractData 的完整响应字节，仅供缺失或空节点回退。
-    /// - Returns: 对象和数组返回 JSON 字节，标量按旧规则返回文本字节（字符串不带引号）。
-    ///   缺失或 null 返回原始响应。需要严格选择字段时用 interceptData(keyPath:)。
+    /// - Returns: 对象和数组返回 JSON 字节，标量返回文本字节（字符串不带引号）。
+    ///   缺失或 null 返回原始响应。需要严格选择字段时用 data(keyPath:)。
     static func extractDataFromJSON(_ json: SwiftyJSON.JSON, originalData: Data) -> Result<Data, Error> {
         if !json.exists() || json.type == .null {
             return .success(originalData)
@@ -311,7 +311,7 @@ public extension JSON {
         }
     }
 
-    /// 直接从 JSON 对象转换为遵循 JSONParseable 协议的模型
+    /// 直接从 JSON 对象转换为遵循 CryoJSONParseable 协议的模型
     ///
     /// ### 使用示例
     /// ```swift
@@ -324,7 +324,7 @@ public extension JSON {
     ///   - type: 目标模型类型
     ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点
     /// - Returns: 转换后的模型，失败返回 nil
-    func toModel<T: JSONParseable>(_ type: T.Type, keyPath: String? = nil) -> T? {
+    func toModel<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) -> T? {
         let targetJSON: JSON
         if let keyPath = keyPath {
             targetJSON = self[keyPath]
@@ -337,7 +337,7 @@ public extension JSON {
         return T(json: targetJSON)
     }
 
-    /// 直接从 JSON 对象转换为遵循 JSONParseable 协议的模型数组
+    /// 直接从 JSON 对象转换为遵循 CryoJSONParseable 协议的模型数组
     ///
     /// ### 使用示例
     /// ```swift
@@ -348,7 +348,7 @@ public extension JSON {
     ///   - type: 目标模型类型
     ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点
     /// - Returns: 转换后的模型数组
-    func toModelArray<T: JSONParseable>(_ type: T.Type, keyPath: String? = nil) -> [T] {
+    func toModelArray<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) -> [T] {
         let targetJSON: JSON
         if let keyPath = keyPath {
             targetJSON = self[keyPath]
@@ -588,7 +588,7 @@ public extension JSON {
     /// let city = json["data.address.city"] ?? "未知城市"
     ///
     /// // 嵌套模型解析
-    /// struct NewModel: JSONParseable {
+    /// struct NewModel: CryoJSONParseable {
     ///     let title: String
     ///     let details: NewDetailsModel
     ///     let comments: [CommentModel]
@@ -613,18 +613,18 @@ public extension JSON {
     /// ```
     ///
     /// - Parameter keyPath: JSON 键路径，支持嵌套路径（使用点号分隔，如 `"user.name"`）
-    /// - Returns: `JSONValue` 包装器，支持类型推断和 `??` 操作符
+    /// - Returns: `CryoJSONValue` 包装器，支持类型推断和 `??` 操作符
     ///
     /// - Note:
     ///   - 此方法提供便捷语法，不影响现有的 `string(_:defaultValue:)` 等方法
     ///   - 支持类型推断，编译器会自动推断返回类型
     ///   - **支持嵌套路径**：使用点号分隔的路径（如 `"user.name"`），与现有方法行为一致
-    ///   - **支持嵌套模型**：如果类型遵循 `JSONParseable` 协议，会自动解析嵌套模型
+    ///   - **支持嵌套模型**：如果类型遵循 `CryoJSONParseable` 协议，会自动解析嵌套模型
     ///   - 如果 JSON 中不存在该键或类型不匹配，返回 nil，可使用 `??` 设置默认值
     ///   - 嵌套路径访问与 `json.string("user.name", defaultValue:)` 等现有方法行为完全一致
     ///   - **嵌套模型建议**：对于嵌套模型，推荐使用 `json.toModel(_:keyPath:)` 方法，更安全且支持可选值
-    subscript<T>(_ keyPath: String) -> JSONValue<T> {
-        return JSONValue(json: self, keyPath: keyPath)
+    subscript<T>(_ keyPath: String) -> CryoJSONValue<T> {
+        return CryoJSONValue(json: self, keyPath: keyPath)
     }
 
     /// 安全获取嵌套 JSON 字符串并解析

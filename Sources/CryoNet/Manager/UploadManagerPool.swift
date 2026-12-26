@@ -2,11 +2,11 @@ import Foundation
 import Alamofire
 
 // 多实例池，支持泛型队列
-public actor UploadManagerPool {
-    public static let shared = UploadManagerPool()
+public actor CryoUploadManagerPool {
+    public static let shared = CryoUploadManagerPool()
     private var managers: [String: AnyObject] = [:]
 
-    /// 获取或创建指定 identifier 的泛型 UploadManager
+    /// 获取或创建指定 identifier 的泛型 CryoUploadManager
     /// - Parameters:
     ///   - identifier: 队列唯一标识
     ///   - uploadURL: 上传API
@@ -18,22 +18,22 @@ public actor UploadManagerPool {
     ///   - tokenManager: 当前账号的凭证管理器，传入相同实例以合并并发刷新。
     ///   - session: 首次创建时使用的会话，默认 Session.default。
     ///   - logging: 首次创建时使用的日志配置，默认关闭。
-    /// - Returns: 泛型 UploadManager<Model>
-    public func manager<Model: JSONParseable>(
+    /// - Returns: 泛型 CryoUploadManager<Model>
+    public func manager<Model: CryoJSONParseable>(
         for identifier: String,
         uploadURL: URL,
         parameters: [String: Any]? = nil,
         headers: HTTPHeaders? = nil,
         maxConcurrentUploads: Int = 3,
         modelType: Model.Type,
-        interceptor: DefaultInterceptor,
-        tokenManager: TokenManagerProtocol = DefaultTokenManager(),
+        interceptor: CryoDefaultInterceptor,
+        tokenManager: CryoTokenManaging = CryoDefaultTokenManager(),
         session: Session = .default, logging: CryoLogConfiguration = .init()
-    ) -> UploadManager<Model> {
-        if let exist = managers[identifier] as? UploadManager<Model> {
+    ) -> CryoUploadManager<Model> {
+        if let exist = managers[identifier] as? CryoUploadManager<Model> {
             return exist
         }
-        let manager = UploadManager<Model>(
+        let manager = CryoUploadManager<Model>(
             identifier: identifier,
             uploadURL: uploadURL,
             parameters: parameters,
@@ -45,14 +45,14 @@ public actor UploadManagerPool {
         return manager
     }
 
-    /// 获取指定 identifier 的泛型 UploadManager
-    public func getManager<Model: JSONParseable>(for identifier: String, modelType: Model.Type) -> UploadManager<Model>? {
-        managers[identifier] as? UploadManager<Model>
+    /// 获取指定 identifier 的泛型 CryoUploadManager
+    public func getManager<Model: CryoJSONParseable>(for identifier: String, modelType: Model.Type) -> CryoUploadManager<Model>? {
+        managers[identifier] as? CryoUploadManager<Model>
     }
 
-    /// 移除指定 identifier 的 UploadManager
-    public func removeManager<Model: JSONParseable>(for identifier: String, modelType: Model.Type) async {
-        if let manager = managers[identifier] as? UploadManager<Model> {
+    /// 移除指定 identifier 的 CryoUploadManager
+    public func removeManager<Model: CryoJSONParseable>(for identifier: String, modelType: Model.Type) async {
+        if let manager = managers[identifier] as? CryoUploadManager<Model> {
             await manager.deleteAllTasks()
         }
         managers[identifier] = nil

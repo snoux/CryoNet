@@ -11,9 +11,9 @@ import Alamofire
 /// ### 使用示例
 /// ```swift
 /// cryoNet.request(model)
-///     .responseJSON { json in ... }
-///     .responseModel(type: User.self) { user in ... }
-///     .interceptModel(type: User.self) { user in ... }
+///     .rawJSON { json in ... }
+///     .rawModel(User.self) { user in ... }
+///     .model(User.self) { user in ... }
 /// ```
 public struct CryoResult: Sendable {
     /// Alamofire 请求对象
@@ -23,7 +23,7 @@ public struct CryoResult: Sendable {
     private let logging: CryoLogConfiguration
     private let started = ProcessInfo.processInfo.systemUptime
     /// 请求拦截器 (可选)
-    let interceptor: RequestInterceptorProtocol?
+    let interceptor: CryoRequestIntercepting?
     /// 请求首次适配时的认证会话上下文。
     let authenticationContext: RequestAuthenticationContext?
 
@@ -35,7 +35,7 @@ public struct CryoResult: Sendable {
     init(
         request: DataRequest,
         session: Session = .default, logging: CryoLogConfiguration = .init(),
-        interceptor: RequestInterceptorProtocol? = nil,
+        interceptor: CryoRequestIntercepting? = nil,
         authenticationContext: RequestAuthenticationContext? = nil
     ){
         self.request = request
@@ -92,7 +92,7 @@ extension CryoResult {
     ///   - failed: 失败回调（CryoError）
     /// - Returns: self
     @discardableResult
-    public func responseData(
+    public func rawData(
         success: @escaping (Data) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> Self {
@@ -113,7 +113,7 @@ extension CryoResult {
     ///   - failed: 失败回调
     /// - Returns: self
     @discardableResult
-    public func responseJSON(
+    public func rawJSON(
         success: @escaping (JSON) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> Self {
@@ -141,8 +141,8 @@ extension CryoResult {
     ///   - failed: 失败回调
     /// - Returns: self
     @discardableResult
-    public func responseModel<T: Decodable>(
-        type: T.Type,
+    public func rawModel<T: Decodable>(
+        _ type: T.Type,
         success: @escaping (T) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> Self {
@@ -172,8 +172,8 @@ extension CryoResult {
     ///   - failed: 失败回调
     /// - Returns: self
     @discardableResult
-    public func responseModelArray<T: Decodable>(
-        type: T.Type,
+    public func rawModels<T: Decodable>(
+        _ type: T.Type,
         success: @escaping ([T]) -> Void,
         failed: @escaping (CryoError) -> Void = { _ in }
     ) -> Self {
@@ -201,12 +201,12 @@ extension CryoResult {
 
 extension CryoResult {
     var interceptorRequiredMessage: String {
-        "未配置拦截器，请使用response***获取响应数据"
+        "未配置响应处理器，请使用 rawData() 读取原始数据"
     }
 
     /// 统一分发最终失败。
     ///
-    /// 全局拦截器处理始终先于当前请求的可选局部回调执行。
+    /// 先分发给错误处理器，再调用局部回调。主执行器上的会话失效通知可能稍后到达。
     /// - Parameters:
     ///   - failure: 已标准化的统一失败信息。
     ///   - request: 发生失败的 URL 请求。
@@ -297,35 +297,14 @@ extension CryoResult {
         }
     }
 
-    /// 拦截器响应并解码单个模型，失败时返回统一失败信息。
-    /// - Parameters:
-    ///   - type: 目标模型类型。
-    ///   - success: 模型解码成功回调。
-    ///   - failure: 当前请求的可选统一失败回调。全局 `handleFailure`会先执行。
-    @discardableResult
-    public func interceptModel<T: Codable>(
-        type: T.Type,
-        success: @escaping (T) -> Void,
-        failure: @escaping (CryoFailure) -> Void = { _ in }
-    ) -> Self {
-        handleInterceptedResponse(
-            completeData: false,
-            transform: { try JSONDecoder().decode(T.self, from: $0) },
-            transformErrorMessage: { "DataToModel失败: \($0.localizedDescription)" },
-            success: success,
-            failure: failure
-        )
-        return self
-    }
-
     /// 拦截器响应完整数据并解码模型，失败时返回统一失败信息。
     /// - Parameters:
     ///   - type: 完整响应体对应的目标模型类型。
     ///   - success: 模型解码成功回调。
-    ///   - failure: 当前请求的可选统一失败回调。全局 `handleFailure`会先执行。
+    ///   - failure: 当前请求的可选统一失败回调。静默模式也会收到。
     @discardableResult
-    public func interceptModelCompleteData<T: Codable>(
-        type: T.Type,
+    public func fullModel<T: Decodable>(
+        _ type: T.Type,
         success: @escaping (T) -> Void,
         failure: @escaping (CryoFailure) -> Void = { _ in }
     ) -> Self {
@@ -342,9 +321,9 @@ extension CryoResult {
     /// 拦截器响应完整数据并解析 SwiftyJSON，失败时返回统一失败信息。
     /// - Parameters:
     ///   - success: JSON 解析成功回调。
-    ///   - failure: 当前请求的可选统一失败回调。全局 `handleFailure`会先执行。
+    ///   - failure: 当前请求的可选统一失败回调。静默模式也会收到。
     @discardableResult
-    public func interceptJSON(
+    public func fullJSON(
         success: @escaping (JSON) -> Void,
         failure: @escaping (CryoFailure) -> Void = { _ in }
     ) -> Self {
@@ -358,26 +337,6 @@ extension CryoResult {
         return self
     }
 
-    /// 拦截器响应并解码模型数组，失败时返回统一失败信息。
-    /// - Parameters:
-    ///   - type: 数组元素类型。
-    ///   - success: 模型数组解码成功回调。
-    ///   - failure: 当前请求的可选统一失败回调。全局 `handleFailure`会先执行。
-    @discardableResult
-    public func interceptModelArray<T: Codable>(
-        type: T.Type,
-        success: @escaping ([T]) -> Void,
-        failure: @escaping (CryoFailure) -> Void = { _ in }
-    ) -> Self {
-        handleInterceptedResponse(
-            completeData: false,
-            transform: { try JSONDecoder().decode([T].self, from: $0) },
-            transformErrorMessage: { "DataToModel数组失败: \($0.localizedDescription)" },
-            success: success,
-            failure: failure
-        )
-        return self
-    }
 }
 
 // MARK: - 辅助功能
@@ -401,9 +360,9 @@ extension CryoResult {
 extension CryoResult {
     /// 异步获取原始 Data 数据
     /// - Returns: Data
-    public func responseDataAsync() async throws -> Data {
+    public func rawData() async throws -> Data {
         return try await awaitResponse { continuation in
-            responseData { data in
+            rawData { data in
                 continuation.yield(data)
             } failed: { error in
                 continuation.finish(throwing: error)
@@ -413,8 +372,8 @@ extension CryoResult {
 
     /// 异步获取 SwiftyJSON 对象
     /// - Returns: JSON
-    public func responseJSONAsync() async throws -> JSON {
-        let data = try await responseDataAsync()
+    public func rawJSON() async throws -> JSON {
+        let data = try await rawData()
         do {
             return try JSON(data: data)
         } catch {
@@ -425,8 +384,8 @@ extension CryoResult {
     /// 异步解码模型
     /// - Parameter type: 模型类型
     /// - Returns: 解码后的模型
-    public func responseModelAsync<T: Decodable>(_ type: T.Type) async throws -> T {
-        let data = try await responseDataAsync()
+    public func rawModel<T: Decodable>(_ type: T.Type) async throws -> T {
+        let data = try await rawData()
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch let decodingError as DecodingError {
@@ -439,8 +398,8 @@ extension CryoResult {
     /// 异步解码模型数组
     /// - Parameter type: 模型类型
     /// - Returns: 解码后的模型数组
-    public func responseModelArrayAsync<T: Decodable>(_ type: T.Type) async throws -> [T] {
-        let data = try await responseDataAsync()
+    public func rawModels<T: Decodable>(_ type: T.Type) async throws -> [T] {
+        let data = try await rawData()
         do {
             return try JSONDecoder().decode([T].self, from: data)
         } catch let decodingError as DecodingError {
@@ -454,25 +413,12 @@ extension CryoResult {
 // MARK: - 拦截器处理 Async 扩展
 
 extension CryoResult {
-    /// 异步拦截器获取模型
-    /// - Parameter type: 模型类型(Codable)
-    /// - Returns: 解码后的模型
-    public func interceptModelAsync<T: Codable>(_ type: T.Type) async throws -> T {
-        return try await awaitResponse { continuation in
-            interceptModel(type: type, success: { model in
-                continuation.yield(model)
-            }, failure: { failure in
-                continuation.finish(throwing: failure)
-            })
-        }
-    }
-
     /// 异步拦截器获取完整数据模型
-    /// - Parameter type: 模型类型(Codable)
+    /// - Parameter type: 模型类型(Decodable)
     /// - Returns: 解码后的模型
-    public func interceptModelCompleteDataAsync<T: Codable>(_ type: T.Type) async throws -> T {
+    public func fullModel<T: Decodable>(_ type: T.Type) async throws -> T {
         return try await awaitResponse { continuation in
-            interceptModelCompleteData(type: type, success: { model in
+            fullModel(type, success: { model in
                 continuation.yield(model)
             }, failure: { failure in
                 continuation.finish(throwing: failure)
@@ -483,9 +429,9 @@ extension CryoResult {
     /// 异步拦截器获取完整 SwiftyJSON
     /// 
     /// - Returns: JSON
-    public func interceptJSONAsync() async throws -> JSON {
+    public func fullJSON() async throws -> JSON {
         return try await awaitResponse { continuation in
-            interceptJSON(success: { json in
+            fullJSON(success: { json in
                 continuation.yield(json)
             }, failure: { failure in
                 continuation.finish(throwing: failure)
@@ -493,17 +439,4 @@ extension CryoResult {
         }
     }
 
-    /// 异步拦截器获取模型数组
-    /// 
-    /// - Parameter type: 模型类型(Codable)
-    /// - Returns: 模型数组
-    public func interceptModelArrayAsync<T: Codable>(_ type: T.Type) async throws -> [T] {
-        return try await awaitResponse { continuation in
-            interceptModelArray(type: type, success: { models in
-                continuation.yield(models)
-            }, failure: { failure in
-                continuation.finish(throwing: failure)
-            })
-        }
-    }
 }

@@ -1,22 +1,17 @@
 # Changelog
 
-## 2.0.0（GitHub 预发布）
+## CryoNet 2.0.0 预发布
 
-### 请求配置与响应解析
+本次为破坏性更新。最低版本为 iOS 17、macOS 14、tvOS 17 和 watchOS 10，使用 Swift 5.10 或更高版本。
 
-- RequestModel 支持继承、禁用、独立拦截器及单独覆盖响应规则。可关闭自动鉴权并保留业务校验。
-- 跨源请求默认隔离基础请求头与业务凭证。普通请求、单次流和 SSE 拒绝跨源重定向。
-- 新增业务数据局部解析。Data、JSON、模型与数组支持相对 extractData 结果的点分路径及数组下标，提供回调和异步接口。
-- 保留完整响应解析入口。新增 SwiftUI 入门教程、响应处理对照表和多服务端示例。
+- 公开类型统一采用 Cryo 前缀。使用 `CryoEndpoint` 定义接口，按需覆盖 `authSession`、`requestAdapter`、`responseConfig` 和 `failureHandler`。
+- `sendToken` 仅控制自动凭证处理。支持独立会话、钥匙串恢复、401 刷新和失效去重。跨源默认隔离主会话凭证、默认请求头和适配器。
+- `CryoResponseConfiguration.standard` 支持自定义业务字段。新增统一的 `data`、`json`、`model`、`models` 回调与异步方法，支持在业务数据中按路径读取节点。
+- `CryoSSEClient` 支持事件解析、退避重连和 Last-Event-ID 续传。提供单次流、批量上传及下载。
 
-### 登录会话与系统要求
+### 升级迁移
 
-- 最低支持 iOS 17、macOS 14、tvOS 17、watchOS 10。
-- 新增 `CryoSession.shared`、独立登录会话及 `useSession`。支持 SwiftUI 观察、UIKit 和纯 Swift 多订阅回调及异步状态流。
-- 新增 `KeychainTokenStore` 与可注入的存储协议。支持启动恢复、并发刷新、临时失败保留登录和按会话处理最终 401。
-- 支持通过 `expiredHTTPStatusCodes` 与 `expiredBusinessCodes` 配置登录失效规则。非 2xx 响应可提取业务错误码和提示文案。
-- 新增主执行器回调 `onSessionExpired`，成功退出后仅通知一次，保留局部失败和异步抛错，避免全局重复提示。
-- 迁移说明及接入示例见 [README](README.md#登录会话)。
+不提供旧 API 别名。此前使用同名预发布标签的工程需核对 Package.resolved 的 revision。[查看入门与迁移说明](https://github.com/snoux/CryoNet/blob/2.0.0/README.md#升级迁移)。
 
 ## 2.0.0-beta.1（预发布）
 

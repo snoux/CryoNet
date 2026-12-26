@@ -1,7 +1,7 @@
 import Foundation
 
 /// 应用认证状态。
-public enum AuthenticationState: String, Sendable {
+public enum CryoAuthenticationState: String, Sendable {
     /// 当前持有有效登录会话。
     case authenticated
 
@@ -13,9 +13,9 @@ public enum AuthenticationState: String, Sendable {
 }
 
 /// 请求发出时的认证会话快照。
-public struct AuthenticationSnapshot: Sendable {
+public struct CryoAuthenticationSnapshot: Sendable {
     /// 请求发出时的认证状态。
-    public let state: AuthenticationState
+    public let state: CryoAuthenticationState
 
     /// 当前认证会话的唯一 revision。
     ///
@@ -26,7 +26,7 @@ public struct AuthenticationSnapshot: Sendable {
     /// - Parameters:
     ///   - state: 当前认证状态。
     ///   - revision: 当前认证会话唯一 revision。
-    public init(state: AuthenticationState, revision: UUID) {
+    public init(state: CryoAuthenticationState, revision: UUID) {
         self.state = state
         self.revision = revision
     }
@@ -36,9 +36,9 @@ public struct AuthenticationSnapshot: Sendable {
 ///
 /// 用户可实现该协议接入自己的账号系统与持久化方案；框架默认实现只维护运行期状态，
 /// 不强制使用 Keychain、UserDefaults 或数据库。
-public protocol AuthenticationSessionManaging: Sendable {
+public protocol CryoAuthenticationSessionManaging: Sendable {
     /// 获取当前认证状态与 revision 快照。
-    func snapshot() async -> AuthenticationSnapshot
+    func snapshot() async -> CryoAuthenticationSnapshot
 
     /// 当前请求 revision 仍属于现有登录会话时，原子切换到退出中。
     /// - Parameter expectedRevision: 请求发出时记录的会话 revision；为 `nil` 时只检查登录状态。
@@ -52,7 +52,7 @@ public protocol AuthenticationSessionManaging: Sendable {
     func markLoggedOut() async
 }
 
-public extension AuthenticationSessionManaging {
+public extension CryoAuthenticationSessionManaging {
     /// 当前失败仍属于现有登录会话时，原子切换到退出中。
     ///
     /// 这是 ``beginLogoutIfCurrent(expectedRevision:)`` 的便捷封装，会自动使用
@@ -67,10 +67,10 @@ public extension AuthenticationSessionManaging {
 /// 线程安全的默认认证会话状态管理器。
 ///
 /// 该实现通过 Actor 保证 revision 比较和状态切换为原子操作。Token 的持久化仍由用户自己的
-/// `TokenManagerProtocol` 或账号系统负责。
-public actor DefaultAuthenticationSessionManager: AuthenticationSessionManaging {
+/// `CryoTokenManaging` 或账号系统负责。
+public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionManaging {
     /// 当前认证状态。
-    public private(set) var state: AuthenticationState
+    public private(set) var state: CryoAuthenticationState
 
     /// 当前认证会话的唯一 revision。
     public private(set) var revision: UUID
@@ -80,7 +80,7 @@ public actor DefaultAuthenticationSessionManager: AuthenticationSessionManaging 
     ///   - initialState: App 启动时根据持久化 Token 或账号状态恢复的初始状态。
     ///   - initialRevision: 初始会话 revision，默认自动生成 UUID。
     public init(
-        initialState: AuthenticationState = .unauthenticated,
+        initialState: CryoAuthenticationState = .unauthenticated,
         initialRevision: UUID = UUID()
     ) {
         self.state = initialState
@@ -105,17 +105,17 @@ public actor DefaultAuthenticationSessionManager: AuthenticationSessionManaging 
     /// - Parameter tokenManager: 用户配置的 Token 管理器。
     /// - Returns: 有 Token 时初始为已登录，否则初始为未登录的状态管理器。
     public static func restore(
-        using tokenManager: TokenManagerProtocol
-    ) async -> DefaultAuthenticationSessionManager {
+        using tokenManager: CryoTokenManaging
+    ) async -> CryoDefaultAuthenticationSessionManager {
         let token = await tokenManager.getToken()
-        return DefaultAuthenticationSessionManager(
+        return CryoDefaultAuthenticationSessionManager(
             initialState: token == nil ? .unauthenticated : .authenticated
         )
     }
 
     /// 获取当前认证状态与 revision 快照。
-    public func snapshot() -> AuthenticationSnapshot {
-        AuthenticationSnapshot(state: state, revision: revision)
+    public func snapshot() -> CryoAuthenticationSnapshot {
+        CryoAuthenticationSnapshot(state: state, revision: revision)
     }
 
     /// 当前 revision 匹配且处于已登录状态时，原子切换到退出中。
@@ -182,7 +182,7 @@ final class RequestAuthenticationContext: @unchecked Sendable {
 }
 
 /// 为拦截器提供可选认证会话状态管理器。
-public protocol AuthenticationSessionProviding: Sendable {
+public protocol CryoAuthenticationSessionProviding: Sendable {
     /// 当前拦截器使用的认证会话状态管理器。
-    var authenticationSession: AuthenticationSessionManaging? { get }
+    var authenticationSession: CryoAuthenticationSessionManaging? { get }
 }

@@ -46,7 +46,7 @@ private final class SSEStub: URLProtocol {
     }
 }
 
-private actor RefreshTokens: TokenManagerProtocol {
+private actor RefreshTokens: CryoTokenManaging {
     var count = 0
     var reads = 0
     private var token: String? = "old"
@@ -80,13 +80,12 @@ final class SSEClientTests: XCTestCase {
         }
     }
 
-    @MainActor private func client(_ path: String, tokens: RefreshTokens = RefreshTokens()) -> SSEClient {
+    @MainActor private func client(_ path: String, tokens: RefreshTokens = RefreshTokens()) -> CryoSSEClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SSEStub.self]
         let net = CryoNet {
             $0.baseURL = "https://example.invalid"
-            $0.basicHeaders = [.init(name: "x-app", value: "default")]
-            $0.interceptor = DefaultInterceptor()
+            $0.defaultHeaders = [.init(name: "x-app", value: "default")]
             $0.tokenManager = tokens
         }
         return net.sseClient(path: path, headers: [.init(name: "X-App", value: "override")],

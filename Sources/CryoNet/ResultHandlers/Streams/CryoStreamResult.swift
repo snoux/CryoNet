@@ -113,12 +113,12 @@ public class CryoStreamResult {
         stream(.auto) { bytes, _ in try JSON(data: bytes) }
     }
 
-    /// 按响应格式分帧，并转换为指定的 JSONParseable 类型。
-    public func modelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+    /// 按响应格式分帧，并转换为指定的 CryoJSONParseable 类型。
+    public func modelStream<T: CryoJSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         stream(.auto) { bytes, _ in try Self.model(type, bytes) }
     }
 
-    private static func model<T: JSONParseable>(_ type: T.Type, _ data: Data) throws -> T {
+    private static func model<T: CryoJSONParseable>(_ type: T.Type, _ data: Data) throws -> T {
         guard let model = try JSON(data: data).toModel(type) else {
             throw CryoFailure(kind: .decoding, message: "流式消息无法转换为模型")
         }
@@ -137,7 +137,7 @@ public class CryoStreamResult {
 
     /// 消费单次 SSE 响应。忽略心跳，合并多行 data，丢弃未结束的事件块。
     /// - Returns: 按服务器顺序交付的消息文本流。超限或网络失败时抛出错误。
-    /// - Note: 需要事件类型、游标与自动重连时使用 ``SSEClient``。
+    /// - Note: 需要事件类型、游标与自动重连时使用 ``CryoSSEClient``。
     public func sseStream() -> AsyncThrowingStream<String, Error> {
         stream(.sse) { bytes, _ in String(decoding: bytes, as: UTF8.self) }
     }
@@ -145,7 +145,7 @@ public class CryoStreamResult {
     /// 将每个完整 SSE 事件的 data 转换为模型。
     /// - Parameter type: 目标模型类型。
     /// - Returns: 单次订阅的模型流，转换失败时终止。
-    public func sseModelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+    public func sseModelStream<T: CryoJSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         stream(.sse) { bytes, _ in try Self.model(type, bytes) }
     }
 
@@ -164,12 +164,12 @@ public class CryoStreamResult {
     }
 
     /// 收到数据后根据实际 MIME 类型选择分帧方式。
-    public func autoModelStream<T: JSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+    public func autoModelStream<T: CryoJSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         modelStream(type)
     }
 
     /// 返回完整 SSE 文本、JSON 记录或未识别格式的原始数据块。
-    public func asStreamDataItems() -> AsyncThrowingStream<StreamDataItem, Error> {
+    public func asStreamDataItems() -> AsyncThrowingStream<CryoStreamDataItem, Error> {
         stream(.items) { data, format in
             switch format {
             case .sse: return .sseEvent(String(decoding: data, as: UTF8.self))
@@ -232,13 +232,13 @@ private final class StreamFrames: @unchecked Sendable {
 
 // MARK: - 通用流式数据项
 
-/// StreamDataItem
+/// CryoStreamDataItem
 ///
 /// 封装流式数据块：支持原始Data、SwiftyJSON、模型、SSE事件、错误等类型的统一包装
-public enum StreamDataItem {
+public enum CryoStreamDataItem {
     case data(Data)
     case json(JSON)
-    case model(any JSONParseable)
+    case model(any CryoJSONParseable)
     case decodable(any Decodable)
     /// 单个完整 SSE 消息的 data 文本，多行用 LF 连接。
     case sseEvent(String)
@@ -255,7 +255,7 @@ public enum StreamDataItem {
         return nil
     }
     /// 获取模型值
-    public var modelValue: (any JSONParseable)? {
+    public var modelValue: (any CryoJSONParseable)? {
         if case .model(let model) = self { return model }
         return nil
     }

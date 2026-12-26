@@ -13,8 +13,8 @@ actor TokenRefreshCoordinator {
     private var flights: [Key: Task<Bool, Never>] = [:]
 
     /// 仅在当前请求所属会话仍有效时复用或刷新凭证。
-    func refresh(_ manager: TokenManagerProtocol, authorization: String?,
-                 session: AuthenticationSessionManaging?, revision: UUID?) async -> Bool {
+    func refresh(_ manager: CryoTokenManaging, authorization: String?,
+                 session: CryoAuthenticationSessionManaging?, revision: UUID?) async -> Bool {
         guard await Self.isCurrent(session, revision), !Task.isCancelled else { return false }
         // 值类型可显式提供共享存储。没有标识时不合并，避免误用其他账号凭证。
         let storage = manager.refreshIdentity ?? NSObject()
@@ -47,7 +47,7 @@ actor TokenRefreshCoordinator {
         return await Self.isCurrent(session, revision)
     }
 
-    private static func isCurrent(_ session: AuthenticationSessionManaging?, _ revision: UUID?) async -> Bool {
+    private static func isCurrent(_ session: CryoAuthenticationSessionManaging?, _ revision: UUID?) async -> Bool {
         guard let session else { return true }
         let current = await session.snapshot()
         return current.state == .authenticated && current.revision == revision

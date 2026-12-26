@@ -9,7 +9,7 @@ import Photos
 /// 下载任务的状态枚举。
 ///
 /// 定义了下载任务在其生命周期中可能经历的各种状态。
-public enum DownloadState: String {
+public enum CryoDownloadState: String {
     /// 任务处于等待状态，尚未开始下载或已完成。
     case idle
     /// 任务正在进行下载。
@@ -28,7 +28,7 @@ public enum DownloadState: String {
 /// 批量或全部下载任务的整体状态枚举。
 ///
 /// 用于表示一组下载任务的聚合状态，方便UI层进行整体展示和控制。
-public enum DownloadBatchState: String {
+public enum CryoDownloadBatchState: String {
     /// 没有下载任务，或者所有任务都处于非活动状态。
     case idle
     /// 所有未完成的任务都在下载中。
@@ -43,8 +43,8 @@ public enum DownloadBatchState: String {
 /// 下载任务的信息结构体。
 ///
 /// 该结构体用于管理和展示下载任务的关键信息，实现了 `Identifiable` 和 `Equatable` 协议，方便在SwiftUI等框架中使用。
-public struct DownloadTask: Identifiable, Equatable {
-    public static func == (lhs: DownloadTask, rhs: DownloadTask) -> Bool {
+public struct CryoDownloadTask: Identifiable, Equatable {
+    public static func == (lhs: CryoDownloadTask, rhs: CryoDownloadTask) -> Bool {
         lhs.id == rhs.id
     }
     /// 任务的唯一标识符。
@@ -58,7 +58,7 @@ public struct DownloadTask: Identifiable, Equatable {
     /// 当前下载进度，范围从0.0到1.0。
     public var progress: Double
     /// 当前任务的状态。
-    public var state: DownloadState
+    public var state: CryoDownloadState
     /// 关联的Alamofire下载请求对象。
     public var response: DownloadRequest?
     /// 附加参数（query/body参数，可选）。
@@ -71,44 +71,44 @@ public struct DownloadTask: Identifiable, Equatable {
 /// 下载管理器的事件委托协议。
 ///
 /// 通过实现本协议，可以订阅下载任务和整体的各种状态变更事件，便于UI或业务层响应。
-public protocol DownloadManagerDelegate: AnyObject {
+public protocol CryoDownloadManagerDelegate: AnyObject {
     /// 单任务状态或进度更新
     ///
     /// - Parameter task: 最新的任务信息
-    func downloadDidUpdate(task: DownloadTask)
+    func downloadDidUpdate(task: CryoDownloadTask)
     /// 所有未完成任务更新时回调
     ///
     /// - Parameter tasks: 当前所有未完成任务(非 completed/cancelled)
-    func downloadManagerDidUpdateActiveTasks(_ tasks: [DownloadTask])
+    func downloadManagerDidUpdateActiveTasks(_ tasks: [CryoDownloadTask])
     /// 已完成任务更新时回调
     ///
     /// - Parameter tasks: 当前所有已完成任务
-    func downloadManagerDidUpdateCompletedTasks(_ tasks: [DownloadTask])
+    func downloadManagerDidUpdateCompletedTasks(_ tasks: [CryoDownloadTask])
     
     /// 已失败任务更新时回调
     ///
     /// - Parameter tasks: 当前所有已失败任务
-    func downloadManagerDidUpdateFailureTasks(_ tasks: [DownloadTask])
+    func downloadManagerDidUpdateFailureTasks(_ tasks: [CryoDownloadTask])
     
     /// 已取消任务更新时回调
     ///
     /// - Parameter tasks: 当前所有已取消任务
-    func downloadManagerDidUpdateCancelTasks(_ tasks: [DownloadTask])
+    func downloadManagerDidUpdateCancelTasks(_ tasks: [CryoDownloadTask])
     
     /// 整体进度或批量状态更新时回调
     ///
     /// - Parameters:
     ///   - overallProgress: 总体进度(0.0-1.0)
     ///   - batchState: 批量下载状态
-    func downloadManagerDidUpdateProgress(overallProgress: Double, batchState: DownloadBatchState)
+    func downloadManagerDidUpdateProgress(overallProgress: Double, batchState: CryoDownloadBatchState)
 }
-public extension DownloadManagerDelegate {
-    func downloadDidUpdate(task: DownloadTask) {}
-    func downloadManagerDidUpdateActiveTasks(_ tasks: [DownloadTask]) {}
-    func downloadManagerDidUpdateCompletedTasks(_ tasks: [DownloadTask]) {}
-    func downloadManagerDidUpdateProgress(overallProgress: Double, batchState: DownloadBatchState) {}
-    func downloadManagerDidUpdateFailureTasks(_ tasks: [DownloadTask]){}
-    func downloadManagerDidUpdateCancelTasks(_ tasks: [DownloadTask]){}
+public extension CryoDownloadManagerDelegate {
+    func downloadDidUpdate(task: CryoDownloadTask) {}
+    func downloadManagerDidUpdateActiveTasks(_ tasks: [CryoDownloadTask]) {}
+    func downloadManagerDidUpdateCompletedTasks(_ tasks: [CryoDownloadTask]) {}
+    func downloadManagerDidUpdateProgress(overallProgress: Double, batchState: CryoDownloadBatchState) {}
+    func downloadManagerDidUpdateFailureTasks(_ tasks: [CryoDownloadTask]){}
+    func downloadManagerDidUpdateCancelTasks(_ tasks: [CryoDownloadTask]){}
 }
 
 // MARK: - 批量/单任务下载管理器
@@ -127,7 +127,7 @@ public extension DownloadManagerDelegate {
 ///
 /// ### 使用示例：
 /// ```swift
-/// let manager = DownloadManager(baseURL: URL(string: "https://files.example.com"))
+/// let manager = CryoDownloadManager(baseURL: URL(string: "https://files.example.com"))
 /// await manager.addDelegate(self)
 /// let id1 = manager.addTask(pathOrURL: "/video/1.mp4", parameters: ["token": "abc"], headers: ["X-Auth": "token"])
 /// let ids = manager.batchAddTasks(pathsOrURLs: ["/a.png", "/b.png"], parameters: ["userId":123])
@@ -135,12 +135,12 @@ public extension DownloadManagerDelegate {
 /// ```
 ///
 /// - Note: 推荐仅在主UI层持有DownloadManager实例，避免多实例并发下载同一文件。
-/// - SeeAlso: ``DownloadManagerDelegate``
-public actor DownloadManager {
+/// - SeeAlso: ``CryoDownloadManagerDelegate``
+public actor CryoDownloadManager {
     public let identifier: String
     /// 下载基础URL。支持传相对路径给下载任务。
     private let baseURL: URL?
-    private var tasks: [UUID: DownloadTask] = [:]
+    private var tasks: [UUID: CryoDownloadTask] = [:]
     private var delegates: NSHashTable<AnyObject> = NSHashTable.weakObjects()
     private var maxConcurrentDownloads: Int
     private let session: Session
@@ -149,27 +149,27 @@ public actor DownloadManager {
     private var running = Set<UUID>()
     private var attempts: [UUID: UUID] = [:]
     private var pendingQueue: [UUID] = []
-    private var lastBatchState: DownloadBatchState = .idle
+    private var lastBatchState: CryoDownloadBatchState = .idle
     private var overallCompletedCalled: Bool = false
     private let globalHeaders: HTTPHeaders?
-    private let interceptor: RequestInterceptorProtocol?
-    private let tokenManager: TokenManagerProtocol?
+    private let interceptor: CryoRequestIntercepting?
+    private let tokenManager: CryoTokenManaging?
     /// 每个下载任务首次适配时捕获的认证会话上下文。
     private var authenticationContexts: [UUID: RequestAuthenticationContext] = [:]
     
     // MARK: - 闭包回调属性
     /// 单任务状态或进度更新回调
-    private var onDownloadDidUpdate: ((DownloadTask) -> Void)?
+    private var onDownloadDidUpdate: ((CryoDownloadTask) -> Void)?
     /// 活跃任务列表更新回调
-    private var onActiveTasksUpdate: (([DownloadTask]) -> Void)?
+    private var onActiveTasksUpdate: (([CryoDownloadTask]) -> Void)?
     /// 已完成任务列表更新回调
-    private var onCompletedTasksUpdate: (([DownloadTask]) -> Void)?
+    private var onCompletedTasksUpdate: (([CryoDownloadTask]) -> Void)?
     /// 总体进度与状态更新回调
-    private var onProgressUpdate: ((Double, DownloadBatchState) -> Void)?
+    private var onProgressUpdate: ((Double, CryoDownloadBatchState) -> Void)?
     /// 已失败任务列表更新回调
-    private var onFailedTasksUpdate: (([DownloadTask]) -> Void)?
+    private var onFailedTasksUpdate: (([CryoDownloadTask]) -> Void)?
     /// 已取消任务列表更新回调
-    private var onCancelTasksUpdate: (([DownloadTask]) -> Void)?
+    private var onCancelTasksUpdate: (([CryoDownloadTask]) -> Void)?
     
     /// 创建下载管理器
     ///
@@ -184,15 +184,15 @@ public actor DownloadManager {
     ///   - tokenManager: Token 管理
     ///
     /// - Note:
-    ///   - ``RequestInterceptorProtocol`` 与 ``TokenManagerProtocol`` 需要搭配一起使用.
-    ///   - 当``RequestInterceptorProtocol``为请求注入token时,会默认从传入的``TokenManagerProtocol``进行读取
+    ///   - ``CryoRequestIntercepting`` 与 ``CryoTokenManaging`` 需要搭配一起使用.
+    ///   - 当``CryoRequestIntercepting``为请求注入token时,会默认从传入的``CryoTokenManaging``进行读取
     public init(
         identifier: String = UUID().uuidString,
         baseURL: URL? = nil,
         maxConcurrentDownloads: Int = 3,
         headers: HTTPHeaders? = nil,
-        interceptor: RequestInterceptorProtocol? = nil,
-        tokenManager: TokenManagerProtocol? = nil,
+        interceptor: CryoRequestIntercepting? = nil,
+        tokenManager: CryoTokenManaging? = nil,
         session: Session = .default,
         logging: CryoLogConfiguration = .init()
     ) {
@@ -222,10 +222,10 @@ public actor DownloadManager {
     }
     
     // MARK: - 事件委托注册
-    public func addDelegate(_ delegate: DownloadManagerDelegate) {
+    public func addDelegate(_ delegate: CryoDownloadManagerDelegate) {
         delegates.add(delegate)
     }
-    public func removeDelegate(_ delegate: DownloadManagerDelegate) {
+    public func removeDelegate(_ delegate: CryoDownloadManagerDelegate) {
         delegates.remove(delegate)
     }
     
@@ -252,7 +252,7 @@ public actor DownloadManager {
             let failedURL = URL(string: "about:blank")!
             let fallbackName = UUID().uuidString
             let destURL = destination ?? Self.defaultDownloadFolder().appendingPathComponent(fallbackName)
-            let task = DownloadTask(
+            let task = CryoDownloadTask(
                 id: id,
                 url: failedURL,
                 destination: destURL,
@@ -269,7 +269,7 @@ public actor DownloadManager {
             return id
         }
         let destURL = destination ?? Self.defaultDownloadFolder().appendingPathComponent(url.lastPathComponent)
-        let task = DownloadTask(
+        let task = CryoDownloadTask(
             id: id,
             url: url,
             destination: destURL,
@@ -585,7 +585,7 @@ public actor DownloadManager {
         }
         
         let authenticationSession =
-            (interceptor as? AuthenticationSessionProviding)?.authenticationSession
+            (interceptor as? CryoAuthenticationSessionProviding)?.authenticationSession
         let authenticationContext = authenticationSession == nil
             ? nil
             : RequestAuthenticationContext()
@@ -690,10 +690,10 @@ public actor DownloadManager {
     }
 
     /// 推送单任务更新事件
-    private func notifySingleTaskUpdate(_ task: DownloadTask) {
+    private func notifySingleTaskUpdate(_ task: CryoDownloadTask) {
         for delegate in delegates.allObjects {
             Task { @MainActor in
-                (delegate as? DownloadManagerDelegate)?.downloadDidUpdate(task: task)
+                (delegate as? CryoDownloadManagerDelegate)?.downloadDidUpdate(task: task)
             }
         }
         if let handler = onDownloadDidUpdate {
@@ -741,10 +741,10 @@ public actor DownloadManager {
 
         for delegate in delegates.allObjects {
             Task { @MainActor in
-                (delegate as? DownloadManagerDelegate)?.downloadManagerDidUpdateActiveTasks(active)
-                (delegate as? DownloadManagerDelegate)?.downloadManagerDidUpdateCompletedTasks(completed)
-                (delegate as? DownloadManagerDelegate)?.downloadManagerDidUpdateCancelTasks(cancelTasks)
-                (delegate as? DownloadManagerDelegate)?.downloadManagerDidUpdateFailureTasks(failedTasks)
+                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateActiveTasks(active)
+                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateCompletedTasks(completed)
+                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateCancelTasks(cancelTasks)
+                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateFailureTasks(failedTasks)
             }
         }
         if let handler = onActiveTasksUpdate {
@@ -765,7 +765,7 @@ public actor DownloadManager {
         let batch = calcBatchState()
         for delegate in delegates.allObjects {
             Task { @MainActor in
-                (delegate as? DownloadManagerDelegate)?.downloadManagerDidUpdateProgress(overallProgress: progress, batchState: batch)
+                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateProgress(overallProgress: progress, batchState: batch)
             }
         }
         if let handler = onProgressUpdate {
@@ -787,7 +787,7 @@ public actor DownloadManager {
     
     // MARK: - 状态/查询接口
     /// 获取所有任务信息
-    public func allTaskInfos() -> [DownloadTask] {
+    public func allTaskInfos() -> [CryoDownloadTask] {
         return Array(tasks.values)
     }
     /// 获取所有任务ID
@@ -795,24 +795,24 @@ public actor DownloadManager {
         return Array(tasks.keys)
     }
     /// 获取单个任务信息
-    public func getTaskInfo(id: UUID) -> DownloadTask? {
+    public func getTaskInfo(id: UUID) -> CryoDownloadTask? {
         return tasks[id]
     }
     
     /// 获取所有已完成任务
-    public func completedTasks() -> [DownloadTask] {
+    public func completedTasks() -> [CryoDownloadTask] {
         tasks.values.filter { $0.state == .completed }
     }
     /// 获取所有未完成任务（非 completed/cancelled）
-    public func activeTasks() -> [DownloadTask] {
+    public func activeTasks() -> [CryoDownloadTask] {
         tasks.values.filter { $0.state != .completed && $0.state != .cancelled }
     }
     /// 获取所有已失败任务
-    public func failedTasks() -> [DownloadTask] {
+    public func failedTasks() -> [CryoDownloadTask] {
         tasks.values.filter { $0.state == .failed }
     }
     /// 获取所有已取消任务
-    public func cancelledTasks() -> [DownloadTask] {
+    public func cancelledTasks() -> [CryoDownloadTask] {
         tasks.values.filter { $0.state == .cancelled }
     }
     
@@ -827,7 +827,7 @@ public actor DownloadManager {
         let validTasks = tasks.values.filter { $0.state != .cancelled }
         return !validTasks.isEmpty && validTasks.allSatisfy { $0.state == .completed }
     }
-    private func calcBatchState() -> DownloadBatchState {
+    private func calcBatchState() -> CryoDownloadBatchState {
         let validTasks = tasks.values.filter { $0.state != .cancelled }
         if validTasks.isEmpty { return .idle }
         if validTasks.allSatisfy({ $0.state == .completed }) { return .completed }
@@ -881,7 +881,7 @@ public actor DownloadManager {
     /// - Parameter handler: 回调闭包，参数为最新的任务信息
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onDownloadDidUpdate(_ handler: @escaping (DownloadTask) -> Void) -> Self {
+    public func onDownloadDidUpdate(_ handler: @escaping (CryoDownloadTask) -> Void) -> Self {
         self.onDownloadDidUpdate = handler
         return self
     }
@@ -890,7 +890,7 @@ public actor DownloadManager {
     /// - Parameter handler: 回调闭包，参数为当前所有未完成任务
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onActiveTasksUpdate(_ handler: @escaping ([DownloadTask]) -> Void) -> Self {
+    public func onActiveTasksUpdate(_ handler: @escaping ([CryoDownloadTask]) -> Void) -> Self {
         self.onActiveTasksUpdate = handler
         return self
     }
@@ -899,7 +899,7 @@ public actor DownloadManager {
     /// - Parameter handler: 回调闭包，参数为当前所有已完成任务
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onCompletedTasksUpdate(_ handler: @escaping ([DownloadTask]) -> Void) -> Self {
+    public func onCompletedTasksUpdate(_ handler: @escaping ([CryoDownloadTask]) -> Void) -> Self {
         self.onCompletedTasksUpdate = handler
         return self
     }
@@ -908,7 +908,7 @@ public actor DownloadManager {
     /// - Parameter handler: 回调闭包，参数为当前所有已取消任务
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onCancelTasksUpdate(_ handler: @escaping ([DownloadTask]) -> Void) -> Self {
+    public func onCancelTasksUpdate(_ handler: @escaping ([CryoDownloadTask]) -> Void) -> Self {
         self.onCancelTasksUpdate = handler
         return self
     }
@@ -917,7 +917,7 @@ public actor DownloadManager {
     /// - Parameter handler: 回调闭包，参数为当前所有已失败任务
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onFailedTasksUpdate(_ handler: @escaping ([DownloadTask]) -> Void) -> Self {
+    public func onFailedTasksUpdate(_ handler: @escaping ([CryoDownloadTask]) -> Void) -> Self {
         self.onFailedTasksUpdate = handler
         return self
     }
@@ -926,7 +926,7 @@ public actor DownloadManager {
     /// - Parameter handler: 回调闭包，参数为总体进度(0.0-1.0)和批量下载状态
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onProgressUpdate(_ handler: @escaping (Double, DownloadBatchState) -> Void) -> Self {
+    public func onProgressUpdate(_ handler: @escaping (Double, CryoDownloadBatchState) -> Void) -> Self {
         self.onProgressUpdate = handler
         return self
     }
