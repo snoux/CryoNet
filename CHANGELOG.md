@@ -1,9 +1,12 @@
 # Changelog
 
-## CryoNet 2.0.0 预发布
+## CryoRequest 2.0.0 预发布
 
 本次为破坏性更新。最低版本为 iOS 17、macOS 14、tvOS 17 和 watchOS 10，使用 Swift 5.10 或更高版本。
 
+- SwiftPM 包、产品、模块和客户端统一为 `CryoRequest`，配置类型为 `CryoRequestConfiguration`。
+- `CryoParameterEncoding` 支持 automatic、query、json、form 和 custom。GET、HEAD、DELETE 默认追加到 URL，其他方法默认发送 JSON。普通请求、单次流和 SSE 支持字典或 Encodable 模型。
+- 提供媒体类型、语言和缓存枚举。按请求体自动设置 Content-Type，显式请求头优先。默认优先接收 JSON，也接受其他格式。
 - 公开类型统一采用 Cryo 前缀。使用 `CryoEndpoint` 定义接口，按需覆盖 `authSession`、`requestAdapter`、`responseConfig` 和 `failureHandler`。
 - `sendToken` 仅控制自动凭证处理。支持独立会话、钥匙串恢复、401 刷新和失效去重。跨源默认隔离主会话凭证、默认请求头和适配器。
 - `CryoResponseConfiguration.standard` 支持自定义业务字段。新增统一的 `data`、`json`、`model`、`models` 回调与异步方法，支持在业务数据中按路径读取节点。
@@ -11,7 +14,7 @@
 
 ### 升级迁移
 
-不提供旧 API 别名。此前使用同名预发布标签的工程需核对 Package.resolved 的 revision。[查看入门与迁移说明](https://github.com/snoux/CryoNet/blob/2.0.0/README.md#升级迁移)。
+不提供旧 API 别名。此前使用同名预发布标签的工程需核对 Package.resolved 的 revision。[查看入门示例](https://github.com/snoux/CryoRequest/blob/2.0.0/README.md)。
 
 ## 2.0.0-beta.1（预发布）
 
@@ -114,5 +117,5 @@ open func handleFailure(
 - 会话 revision 使用 UUID，只进行相等性比较，不依赖大小顺序。
 - 请求首次适配时捕获 revision，并保存到 `CryoFailure.authenticationRevision`。
 - 登录、退出或切换账号后生成新的 UUID，可阻止旧会话延迟失败响应退出当前新会话。
-- 多个 `CryoNet` 实例可共享同一个认证状态管理器。
+- 多个 `CryoRequest` 实例可共享同一个认证状态管理器。
 - 框架不强制 Token 持久化方案；用户可使用自己的 Keychain、UserDefaults、数据库或账号系统。

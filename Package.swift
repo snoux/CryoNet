@@ -2,15 +2,15 @@
 import PackageDescription
 
 let package = Package(
-    name: "CryoNet",
+    name: "CryoRequest",
     platforms: [.macOS(.v14),
                 .iOS(.v17),
                 .tvOS(.v17),
                 .watchOS(.v10)],
     products: [
         .library(
-            name: "CryoNet",
-            targets: ["CryoNet"]
+            name: "CryoRequest",
+            targets: ["CryoRequest"]
         ),
     ],
     dependencies: [
@@ -19,12 +19,12 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "CryoNet",
+            name: "CryoRequest",
             dependencies: ["Alamofire", "SwiftyJSON"]
         ),
         .testTarget(
-            name: "CryoNetTests",
-            dependencies: ["CryoNet"]),
+            name: "CryoRequestTests",
+            dependencies: ["CryoRequest"]),
     ]
 )
 
