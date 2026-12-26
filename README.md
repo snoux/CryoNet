@@ -161,6 +161,25 @@ func createMember() async throws -> Member {
 }
 ```
 
+### 提交订单时携带幂等标识
+
+如果后端支持 `Idempotency-Key`，在确认订单时为本次操作创建一个标识，保存在订单草稿或页面模型中。超时后重试相同订单时复用它，新订单使用新标识。
+
+```swift
+@MainActor
+func submitOrder(orderKey: String, productID: Int) async throws {
+    let endpoint = CryoEndpoint(path: "/orders", method: .post)
+    // 沿用上面的 memberAPI。仅本次请求携带标识，其他默认请求头继续生效。
+    _ = try await memberAPI.request(
+        endpoint,
+        parameters: ["productId": productID],
+        headers: [.idempotencyKey(orderKey)]
+    ).json()
+}
+```
+
+传入 `"order-123"` 时，请求头为 `Idempotency-Key: order-123`。SDK 原样传值，不自动加引号、生成或保存标识。服务端负责识别重复请求并保证同一笔订单只创建一次。
+
 ## 按层级读取响应
 
 想取第二位成员的城市？先看原始 JSON 中这个值在哪里，再看客户端已经取出了哪一层。

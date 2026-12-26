@@ -224,7 +224,7 @@ public struct CryoLogConfiguration: Sendable {
         let hidden = ["authorization", "cookie", "token", "password", "passwd", "secret",
                       "apikey", "verificationcode", "captcha", "otp", "smscode", "lasteventid",
                       "xauth", "passcode", "mobile", "phone", "email", "idcard", "signature",
-                      "accesskey", "sessionid", "credential", "referer"]
+                      "accesskey", "idempotencykey", "sessionid", "credential", "referer"]
         return key == "auth" || key == "key" || key == "pin" || hidden.contains(where: key.contains) ||
             sensitiveKeys.contains { $0.caseInsensitiveCompare(field) == .orderedSame }
     }

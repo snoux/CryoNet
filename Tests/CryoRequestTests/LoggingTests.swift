@@ -46,13 +46,16 @@ final class LoggingTests: XCTestCase {
         _ = try await net.request(endpoint,
                                   parameters: ["nested": ["mobile": "privateValue", "card": "privateValue"],
                                                "echo": "Bearer privateValue", "public": "visible"],
-                                  headers: [.authorization(bearerToken: "privateValue")]).json()
+                                  headers: [.authorization(bearerToken: "privateValue"),
+                                            .idempotencyKey("hiddenOrderKey")]).json()
         let line = try XCTUnwrap(sink.lines.first)
         XCTAssertEqual(sink.lines.count, 1)
         XCTAssertTrue(line.contains("保存资料"))
         XCTAssertTrue(line.contains("visible"))
         XCTAssertTrue(line.contains("HTTP 200"))
         XCTAssertFalse(line.contains("privateValue"))
+        XCTAssertTrue(line.lowercased().contains("idempotency-key"))
+        XCTAssertFalse(line.contains("hiddenOrderKey"))
         var log = net.getConfiguration().logging
         let event = CryoSSEEvent(id: "privateValue", event: "news", data: #"{"id":42,"token":"privateValue"}"#)
         log.sse("事件", event: event)

@@ -65,6 +65,13 @@ public extension HTTPHeader {
     /// 指定期望收到的语言，不修改系统语言。
     static func acceptLanguage(_ language: CryoLanguage) -> Self { .acceptLanguage(language.rawValue) }
 
+    /// 为本次请求设置 Idempotency-Key，供支持幂等处理的服务端识别重复提交。
+    ///
+    /// - Parameter key: 业务层按接口约定提供的完整字段值，原样发送，不自动添加引号。
+    ///   重试同一次操作时复用原值，新操作使用新值。
+    /// - Returns: 可传给单次请求 `headers` 的请求头。
+    static func idempotencyKey(_ key: String) -> Self { Self(name: "Idempotency-Key", value: key) }
+
     /// 设置本次请求的 Cache-Control 指令。
     static func cacheControl(_ directive: CryoCacheControl) -> Self {
         switch directive {

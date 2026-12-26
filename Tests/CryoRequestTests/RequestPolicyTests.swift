@@ -13,6 +13,7 @@ private final class PolicyStub: URLProtocol {
             "accept": request.value(forHTTPHeaderField: "Accept") ?? "",
             "content": request.value(forHTTPHeaderField: "Content-Type") ?? "",
             "lang": request.value(forHTTPHeaderField: "Accept-Language") ?? "",
+            "idempotencyKey": request.value(forHTTPHeaderField: "Idempotency-Key") ?? "",
             "cache": request.value(forHTTPHeaderField: "Cache-Control") ?? "",
             "total": 100, "list": [["id": 1, "name": "甲"]], "empty": [], "flag": true,
             "auth": request.value(forHTTPHeaderField: "Authorization") ?? "",
@@ -47,6 +48,24 @@ final class RequestPolicyTests: XCTestCase {
             $0.responseConfig = rules()
             $0.failureHandler = .init(expiredBusinessCodes: [77], onFailure: { global?($0, nil) })
         }
+    }
+
+    @MainActor func testIdempotencyKeyIsScopedToOneRequest() async throws {
+        let net = api(CryoSession())
+        let endpoint = CryoEndpoint(path: "/orders")
+        let key = "order-123"
+        let result = try await net.request(endpoint, headers: [.idempotencyKey(key)]).json()
+        XCTAssertEqual(result["idempotencyKey"].string, key)
+        XCTAssertEqual(result["app"].string, "private")
+
+        let next = try await net.request(endpoint).json()
+        XCTAssertEqual(next["idempotencyKey"].string, "")
+
+        let quoted = #""order-456""#
+        let override = try await net.request(endpoint, headers: [
+            .init(name: "idempotency-key", value: key), .idempotencyKey(quoted)
+        ]).json()
+        XCTAssertEqual(override["idempotencyKey"].string, quoted)
     }
 
     @MainActor func testBusinessPathAndCompleteEnvelope() async throws {
